@@ -1657,9 +1657,7 @@ func TestHostTeardownRetryRetiresTheRemovedHostsDerivedState(t *testing.T) {
 	if _, ok := cache.SourceGeneration("side"); !ok {
 		t.Fatal("the host's source has no cache generation to retire")
 	}
-	m.cfg.state.mu.Lock()
-	_, hasRecord := m.cfg.state.records["side"]
-	m.cfg.state.mu.Unlock()
+	hasRecord := m.cfg.state.HasRecord("side")
 	if !hasRecord {
 		t.Fatal("the host has no attach record to retire")
 	}
@@ -1693,9 +1691,7 @@ func TestHostTeardownRetryRetiresTheRemovedHostsDerivedState(t *testing.T) {
 	if got := forgotten; !slices.Equal(got, []string{"side"}) {
 		t.Fatalf("forgotten = %v, want the removed host's own last-known-good drop", got)
 	}
-	m.cfg.state.mu.Lock()
-	_, stillRecorded := m.cfg.state.records["side"]
-	m.cfg.state.mu.Unlock()
+	stillRecorded := m.cfg.state.HasRecord("side")
 	if stillRecorded {
 		t.Fatal("the removed host's attach record survived the retry")
 	}
@@ -1912,9 +1908,7 @@ func TestHostTeardownRecoverRetiresTheClearedRemovalsDerivedState(t *testing.T) 
 	if got := forgotten; !slices.Equal(got, []string{"side"}) {
 		t.Fatalf("forgotten = %v, want the cleared removal's own last-known-good drop", got)
 	}
-	m.cfg.state.mu.Lock()
-	_, stillRecorded := m.cfg.state.records["side"]
-	m.cfg.state.mu.Unlock()
+	stillRecorded := m.cfg.state.HasRecord("side")
 	if stillRecorded {
 		t.Fatal("the cleared removal's attach record survived the recovery")
 	}

@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/fspaths"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/envvars/userdirs"
 	"primeradiant.com/evener/execsupport/componentlog"
@@ -1208,7 +1209,7 @@ var navigationStatsLogFor = hubLogFor
 // or resumes a session, so it leaves the bridge's worker too. Each predicate
 // keeps malformed or invalid params inline so error order stays deterministic.
 func concurrentForwardedRequest(method string, params json.RawMessage) (pool string, ok bool) {
-	if pool, ok := forwardedHostRead(method, params); ok {
+	if pool, ok := hosts.ForwardedHostRead(method, params); ok {
 		return pool, true
 	}
 	if pool, ok := forwardedFilesSearch(method, params); ok {
@@ -1361,12 +1362,12 @@ func newHubAppServerWithNavigation(cfg hubcore.WebConfig, sources *appsource.Reg
 // server directly, for a caller that never builds through newWebServer
 // (most tests, and any embedder calling this constructor's exported
 // wrappers directly).
-func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController) {
+func newHubAppServerWithNavigationAndTrace(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace) (*appserver.Server, *hosts.AdminController, *hubHostManager, *hubNotices, *hubAuthController) {
 	server, hostAdmin, hostManage, notices, authController, _, _ := newHubAppServerWithNavigationAndTraceAndSchedules(cfg, sources, navigation, resolve, appwireTrace)
 	return server, hostAdmin, hostManage, notices, authController
 }
 
-func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace, roster ...*attentionBroker) (*appserver.Server, *hubHostAdminController, *hubHostManager, *hubNotices, *hubAuthController, *hubSchedules, *hubMCPAuthController) {
+func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, sources *appsource.Registry, navigation *NavigationService, resolve topLevelSessionResolver, appwireTrace *appserver.WebSocketTrace, roster ...*attentionBroker) (*appserver.Server, *hosts.AdminController, *hubHostManager, *hubNotices, *hubAuthController, *hubSchedules, *hubMCPAuthController) {
 	// One fallback registry when cfg carries no live one, built once here so
 	// every host surface below — attach, management, and the admin proxy —
 	// validates against the same instance: a host added at runtime must be
@@ -1716,7 +1717,7 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	// surfaces answer from (the controller's writes refuse, and so does the
 	// push) instead of a nil store one of them dereferences.
 	credsStore, credsErr := authController.credentialStore()
-	hostAdmin := registerHostAdminHandlers(server.Lifetime(), server, cfg.RemoteHostRegistry, sources, credsStore, credsErr)
+	hostAdmin := hosts.RegisterAdminHandlers(server.Lifetime(), server, cfg.RemoteHostRegistry, sources, credsStore, credsErr)
 	// The controller-side planner: it reads this hub's own authored state and
 	// requests the host's secret-free inventory through the admin controller's
 	// per-host dispatch seam. It is not bridge-only — a browser asks its own
@@ -2437,13 +2438,13 @@ func registerPluginHandlers(server *appserver.Server, pluginsController *hubPlug
 
 // notifyMarketplaceUpdated broadcasts a evener/marketplace/updated notification
 // to all connected clients.
-func notifyMarketplaceUpdated(server hostNotificationBroadcaster) {
+func notifyMarketplaceUpdated(server hosts.NotificationBroadcaster) {
 	server.BroadcastAll(appwire.NotifyEvenerMarketplaceUpdated, map[string]string{})
 }
 
 // notifyPluginUpdated broadcasts a evener/plugin/updated notification to all
 // connected clients.
-func notifyPluginUpdated(server hostNotificationBroadcaster) {
+func notifyPluginUpdated(server hosts.NotificationBroadcaster) {
 	server.BroadcastAll(appwire.NotifyEvenerPluginUpdated, map[string]string{})
 }
 
@@ -2456,11 +2457,11 @@ func notifyPluginUpdated(server hostNotificationBroadcaster) {
 // path a launch reaches through cfg.PluginManager, without any of them
 // needing to call notify*/know this happened.
 //
-// server takes hostNotificationBroadcaster (app_host_admin.go), the same
-// *appserver.Server-shaped seam the host-admin fan-out tests drive with a
-// recorder, rather than *appserver.Server itself, so a test can assert on
-// the real broadcasts this sends without standing up a connection.
-func wirePluginStoreBroadcast(mgr *plugins.Manager, server hostNotificationBroadcaster) {
+// server takes hosts.NotificationBroadcaster, the same *appserver.Server-shaped
+// seam the host-admin fan-out tests drive with a recorder, rather than
+// *appserver.Server itself, so a test can assert on the real broadcasts this
+// sends without standing up a connection.
+func wirePluginStoreBroadcast(mgr *plugins.Manager, server hosts.NotificationBroadcaster) {
 	mgr.OnStoreChanged(func(changed plugins.StoreChanged) {
 		if changed.Marketplaces {
 			notifyMarketplaceUpdated(server)

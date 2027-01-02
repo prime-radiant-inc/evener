@@ -2,11 +2,11 @@ package hub
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
 )
 
@@ -21,10 +21,7 @@ func writeAPIError(w http.ResponseWriter, status int, msg string) {
 }
 
 func wireErrorFromError(err error) (appwire.WireError, bool) {
-	if wire, ok := errors.AsType[appwire.WireError](err); ok {
-		return wire, true
-	}
-	return appwire.WireError{}, false
+	return hubcore.WireErrorFromError(err)
 }
 
 func statusForWireError(wire appwire.WireError, fallback int) int {

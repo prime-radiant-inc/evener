@@ -239,10 +239,9 @@ func TestHostManageRowAfterRemoveReAddDoesNotRecordStaleFacts(t *testing.T) {
 	// State level: a record may exist for the live re-added host — its own
 	// attached response row creates one, empty, exactly as it would without
 	// the churn — but it must carry none of the removed host's facts.
-	m.cfg.state.mu.Lock()
-	rec := m.cfg.state.records["side"]
-	m.cfg.state.mu.Unlock()
-	if rec != nil && (rec.known.ServerName != "" || rec.known.ServerVersion != "" || rec.known.HubVersion != "" || rec.known.OS != "" || rec.known.Arch != "") {
-		t.Fatalf("the re-added name's attach record = %+v, want no removed-host facts", rec.known)
+	stateRow := appwire.HostRow{Name: "side"}
+	m.cfg.state.Apply(&stateRow, fresh.Host.Generation)
+	if stateRow.ServerName != "" || stateRow.ServerVersion != "" || stateRow.HubVersion != "" || stateRow.OS != "" || stateRow.Arch != "" {
+		t.Fatalf("the re-added name's attach record = %+v, want no removed-host facts", stateRow)
 	}
 }

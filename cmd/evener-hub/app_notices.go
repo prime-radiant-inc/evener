@@ -15,6 +15,7 @@ import (
 	agentplugin "primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/plugins"
@@ -108,7 +109,7 @@ type pluginEntryStamp = agentplugin.ReadStamp
 // dispatchNoticeCommitted is the one sink that turns a notice commit into the
 // wire broadcasts: auth/updated first, so a providers pane refreshes a sign-in
 // whose state changed, then notices/changed with the whole new list.
-func dispatchNoticeCommitted(broadcaster hostNotificationBroadcaster, change noticeCommitted) {
+func dispatchNoticeCommitted(broadcaster hosts.NotificationBroadcaster, change noticeCommitted) {
 	if change.AuthChanged {
 		broadcaster.BroadcastAll(appwire.NotifyEvenerAuthUpdated, appwire.EvenerAuthUpdatedParams{})
 	}

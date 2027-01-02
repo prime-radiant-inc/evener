@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 )
 
@@ -384,10 +385,10 @@ func TestHostDiagnosticWiring(t *testing.T) {
 		t.Fatalf("detail %q lost the raw error text", stored.Result.Diagnostic.Detail)
 	}
 
-	state := newHostAttachState()
-	state.observe(sshconn.Event{Host: entry.Name, Kind: sshconn.EventFailed, Err: cause})
+	state := hosts.NewAttachState()
+	state.Observe(sshconn.Event{Host: entry.Name, Kind: sshconn.EventFailed, Err: cause})
 	row := appwire.HostRow{Name: entry.Name}
-	state.apply(&row, 1)
+	state.Apply(&row, 1)
 	if row.LastAttachDiagnostic == nil {
 		t.Fatal("attach failure projected no diagnostic onto the row")
 	}
@@ -399,19 +400,19 @@ func TestHostDiagnosticWiring(t *testing.T) {
 			row.LastAttachErr, row.LastAttachDiagnostic.Detail)
 	}
 
-	state.observe(sshconn.Event{Host: entry.Name, Kind: sshconn.EventAttached})
+	state.Observe(sshconn.Event{Host: entry.Name, Kind: sshconn.EventAttached})
 	row = appwire.HostRow{Name: entry.Name}
-	state.apply(&row, 1)
+	state.Apply(&row, 1)
 	if row.LastAttachDiagnostic != nil || row.LastAttachErr != "" {
 		t.Fatalf("attached row = %+v, want the previous attach failure cleared", row)
 	}
 
 	// A retirement clears the retained classification with the rest of the
 	// record's content; the next identity's row folds nothing.
-	state.observe(sshconn.Event{Host: entry.Name, Kind: sshconn.EventFailed, Err: cause})
-	state.retire(entry.Name, 1)
+	state.Observe(sshconn.Event{Host: entry.Name, Kind: sshconn.EventFailed, Err: cause})
+	state.Retire(entry.Name, 1)
 	row = appwire.HostRow{Name: entry.Name}
-	state.apply(&row, 2)
+	state.Apply(&row, 2)
 	if row.LastAttachDiagnostic != nil || row.LastAttachErr != "" {
 		t.Fatalf("retired row = %+v, want no retained attach diagnostic", row)
 	}
@@ -491,7 +492,7 @@ func TestRetryableHostKeyEnsurePopulatesAttachDiagnostic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
 	}
-	state := newHostAttachState()
+	state := hosts.NewAttachState()
 	var sawFailed bool
 	manager := sshconn.New(reg, sshconn.Options{
 		Runner: hostKeyRefusingRunner{},
@@ -499,7 +500,7 @@ func TestRetryableHostKeyEnsurePopulatesAttachDiagnostic(t *testing.T) {
 			if ev.Kind == sshconn.EventFailed {
 				sawFailed = true
 			}
-			state.observe(ev)
+			state.Observe(ev)
 		},
 	})
 	t.Cleanup(func() { _ = manager.Close() })
@@ -513,7 +514,7 @@ func TestRetryableHostKeyEnsurePopulatesAttachDiagnostic(t *testing.T) {
 	}
 
 	row := appwire.HostRow{Name: "flower-garden"}
-	state.apply(&row, 1)
+	state.Apply(&row, 1)
 	if row.MidAttach {
 		t.Fatalf("row.MidAttach = true after disconnected Ensure refusal, want false")
 	}
@@ -527,9 +528,9 @@ func TestRetryableHostKeyEnsurePopulatesAttachDiagnostic(t *testing.T) {
 		t.Fatalf("row.LastAttachDiagnostic.Detail = %q, want verbatim SSH refusal", row.LastAttachDiagnostic.Detail)
 	}
 
-	state.observe(sshconn.Event{Host: "flower-garden", Kind: sshconn.EventAttached})
+	state.Observe(sshconn.Event{Host: "flower-garden", Kind: sshconn.EventAttached})
 	cleared := appwire.HostRow{Name: "flower-garden", Attached: true}
-	state.apply(&cleared, 1)
+	state.Apply(&cleared, 1)
 	if cleared.LastAttachDiagnostic != nil || cleared.LastAttachErr != "" {
 		t.Fatalf("attached row = %+v, want retryable diagnostic cleared", cleared)
 	}
@@ -624,12 +625,12 @@ func TestExecutableMissingWithDeployDisabledPreservesActionableAttachErrorAndSum
 	if err != nil {
 		t.Fatalf("hostreg.New: %v", err)
 	}
-	state := newHostAttachState()
+	state := hosts.NewAttachState()
 	manager := sshconn.New(reg, sshconn.Options{
 		Runner:         missingEvenerRunner{},
 		DeployDisabled: true,
 		DeployHelp:     hubDeployHelp,
-		OnEvent:        state.observe,
+		OnEvent:        state.Observe,
 	})
 	t.Cleanup(func() { _ = manager.Close() })
 
@@ -639,7 +640,7 @@ func TestExecutableMissingWithDeployDisabledPreservesActionableAttachErrorAndSum
 	}
 
 	row := appwire.HostRow{Name: "fresh"}
-	state.apply(&row, 1)
+	state.Apply(&row, 1)
 	if row.LastAttachDiagnostic == nil || row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodeExecutableMissing {
 		t.Fatalf("row.LastAttachDiagnostic = %+v, want code %q", row.LastAttachDiagnostic, appwire.HostDiagnosticCodeExecutableMissing)
 	}
@@ -692,10 +693,10 @@ func TestNonExecutableBinaryEnsureClassifiesAsPreflightFailed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hostreg.New: %v", err)
 		}
-		state := newHostAttachState()
+		state := hosts.NewAttachState()
 		manager := sshconn.New(reg, sshconn.Options{
 			Runner:  launchCheckExitRunner{exitCode: 126, output: "sh: 1: /opt/evener/evener: Permission denied\n"},
-			OnEvent: state.observe,
+			OnEvent: state.Observe,
 		})
 		t.Cleanup(func() { _ = manager.Close() })
 
@@ -704,7 +705,7 @@ func TestNonExecutableBinaryEnsureClassifiesAsPreflightFailed(t *testing.T) {
 			t.Fatalf("Ensure = %v, want ErrEndpointMigration preserved", ensureErr)
 		}
 		row := appwire.HostRow{Name: "nonexec"}
-		state.apply(&row, 1)
+		state.Apply(&row, 1)
 		if row.LastAttachDiagnostic == nil || row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodePreflightFailed {
 			t.Fatalf("row.LastAttachDiagnostic = %+v, want code %q", row.LastAttachDiagnostic, appwire.HostDiagnosticCodePreflightFailed)
 		}
@@ -718,10 +719,10 @@ func TestNonExecutableBinaryEnsureClassifiesAsPreflightFailed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hostreg.New: %v", err)
 		}
-		state := newHostAttachState()
+		state := hosts.NewAttachState()
 		manager := sshconn.New(reg, sshconn.Options{
 			Runner:  launchCheckExitRunner{exitCode: 2, output: "unknown command: launch-check\n"},
-			OnEvent: state.observe,
+			OnEvent: state.Observe,
 		})
 		t.Cleanup(func() { _ = manager.Close() })
 
@@ -730,7 +731,7 @@ func TestNonExecutableBinaryEnsureClassifiesAsPreflightFailed(t *testing.T) {
 			t.Fatalf("Ensure = %v, want ErrEndpointMigration", ensureErr)
 		}
 		row := appwire.HostRow{Name: "legacy"}
-		state.apply(&row, 1)
+		state.Apply(&row, 1)
 		if row.LastAttachDiagnostic == nil || row.LastAttachDiagnostic.Code != appwire.HostDiagnosticCodeOldRemoteBinary {
 			t.Fatalf("row.LastAttachDiagnostic = %+v, want code %q", row.LastAttachDiagnostic, appwire.HostDiagnosticCodeOldRemoteBinary)
 		}

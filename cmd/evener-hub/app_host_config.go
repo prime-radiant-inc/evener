@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	hostspkg "primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/hubendpoint"
@@ -284,7 +285,7 @@ type hostManagerConfig struct {
 	// events plus the last-known facts of the last attached render, so
 	// offline and in-progress rows keep the metadata the wire contract
 	// promises.
-	state *hostAttachState
+	state *hostspkg.AttachState
 	// log is the hub's logging path for store load problems; nil drops
 	// the lines (tests that never load a broken file).
 	log *slog.Logger
@@ -350,7 +351,7 @@ func newHubHostManager(sources *appsource.Registry, manager *sshconn.Manager, cf
 		bootID:             strings.TrimSpace(cfg.HubBootID),
 		probeTimeout:       hostProbeTimeoutFor(cfg.HostProbeTimeout),
 		running:            newHostRunningConfig(cfg),
-		state:              newHostAttachState(),
+		state:              hostspkg.NewAttachState(),
 		mutating:           map[string]struct{}{},
 		policy:             hostRecordPolicyFor(cfg),
 		log:                log,

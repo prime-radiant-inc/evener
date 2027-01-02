@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -301,9 +302,9 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds, 
 			items = append(items, markPlanSkip(item, "the local key was cleared before it could be planned"))
 			continue
 		}
-		kind := classifyStoredCredential(value)
+		kind := hosts.ClassifyStoredCredential(value)
 		action := appwire.ProvisionPlanAdd
-		if kind == credKindUnrecognized {
+		if kind == hosts.CredKindUnrecognized {
 			action = appwire.ProvisionPlanSkip
 		}
 		item := planItem("cred:"+name, appwire.ProvisionCategoryCredentials, name, string(kind), action)
@@ -312,7 +313,7 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds, 
 			items = append(items, item)
 			continue
 		}
-		if kind == credKindAPIKey {
+		if kind == hosts.CredKindAPIKey {
 			if providerName := providerAdds[key]; providerName != "" && incomingProviderShadowsStore(local, providerName) {
 				item = markPlanSkip(item, "the incoming provider definition sets its own api_key or credential_headers, which shadows a stored key")
 				items = append(items, item)
@@ -357,13 +358,13 @@ func planCredentials(local planLocalState, inspect planInventory, providerAdds, 
 				item = markPlanSkip(item, "the host signs this instance in through its own OAuth flow")
 			case remoteEntry.ActiveSource == "store" || remoteEntry.HasStoredFile:
 				item = markPlanConflict(item, "the host already stores a credential for this instance")
-			case remoteEntry.ActiveSource == "adc" && kind == credKindGoogleJSON:
+			case remoteEntry.ActiveSource == "adc" && kind == hosts.CredKindGoogleJSON:
 				item = markPlanConflict(item, "the host already resolves ambient ADC; storing this value needs overwrite")
 			}
 		case providerAdds[key] == "":
 			item = markPlanSkip(item, "the host has no instance for this credential and this plan does not provision one")
 		}
-		if kind == credKindGoogleJSON {
+		if kind == hosts.CredKindGoogleJSON {
 			// A credential document needs explicit opt-in whatever the host
 			// holds: it carries long-lived private material.
 			item.DefaultSelected = false
@@ -481,9 +482,9 @@ func targetAuthScheme(local planLocalState, remoteEntry appwire.ProvisionAuthSum
 // stored credential kind, or "" when the target's credential writer takes it:
 // apikey/conditionalSet skips the OAuth, ADC, and keyless schemes, and
 // credentialJson/set needs gcp-adc.
-func credentialSchemeIneligible(kind storedCredentialKind, scheme string) string {
+func credentialSchemeIneligible(kind hosts.StoredCredentialKind, scheme string) string {
 	switch kind {
-	case credKindAPIKey:
+	case hosts.CredKindAPIKey:
 		switch scheme {
 		case registry.AuthOAuthOpenAICodex:
 			return "the host signs this instance in through its own OAuth flow"
@@ -494,7 +495,7 @@ func credentialSchemeIneligible(kind storedCredentialKind, scheme string) string
 		case registry.AuthNone:
 			return "the host authenticates this instance without a credential"
 		}
-	case credKindGoogleJSON:
+	case hosts.CredKindGoogleJSON:
 		if scheme != "" && scheme != registry.AuthGCPADC {
 			return "the host's instance for this credential does not authenticate with Google application-default credentials"
 		}

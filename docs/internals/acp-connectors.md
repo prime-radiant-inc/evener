@@ -39,7 +39,7 @@ test and a hub launch disagree.
 confirms installs, removals, and disabling. Verify the target again
 when switching hosts. An older host that omits `agentSource` can
 still install a bundle. Keep the warning and action label accurate.
-[Remote routing](../../cmd/evener-hub/app_host_admin.go) treats
+[Remote routing](../../cmd/evener-hub/internal/hosts/admin.go) treats
 `evener/harness/action` and `evener/harness/setMode` as mutations.
 
 [The receiving hub](../../cmd/evener-hub/app_harness_admin.go)

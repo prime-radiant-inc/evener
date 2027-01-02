@@ -909,7 +909,7 @@ func (r *hubRuntime) buildWeb(appwireTrace *appserver.WebSocketTrace, localHostN
 	// rather than inventing a second path. A nil controller (no remote hosts)
 	// leaves the slot nil, which the callback already tolerates.
 	if web.hostAdmin != nil {
-		r.hostAttachedWakeup = web.hostAdmin.hostAttached
+		r.hostAttachedWakeup = web.hostAdmin.HostAttached
 	}
 	r.hubPeer = web.schedules.operations.hubPeer
 	// Bind the host-management event recorder the same way: the sshconn

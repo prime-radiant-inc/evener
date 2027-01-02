@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/appwire/appwiretest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/acpbridge"
 	"primeradiant.com/evener/internal/appserver"
@@ -213,13 +214,13 @@ func TestFileInputHarnessNamingRegisteredSourceStaysRefused(t *testing.T) {
 // the capability is unknown rather than supported.
 func TestFileInputHostRowRetentionStaysUnknownOffline(t *testing.T) {
 	t.Parallel()
-	state := newHostAttachState()
+	state := hosts.NewAttachState()
 	row := appwire.HostRow{Name: "h1", Attached: true}
 	supported := true
 	row.FileInput = &supported
-	state.recordKnown(row, hostFactsValidity{handshake: true}, 1)
+	state.RecordKnown(row, hosts.FactsValidity{Handshake: true}, 1)
 	offline := appwire.HostRow{Name: "h1"}
-	state.apply(&offline, 1)
+	state.Apply(&offline, 1)
 	if offline.FileInput != nil {
 		t.Fatalf("offline row FileInput = %v, want unknown", *offline.FileInput)
 	}

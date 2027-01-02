@@ -37,30 +37,16 @@ import (
 	"primeradiant.com/evener/buildinfo"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/appserver"
 )
 
-// errPlanHandlerAbsent marks a running-state probe refused because the remote
-// build predates the deploy pipeline's probe handler (§6 step 2's
-// `handler-absent` arm). It is not a probe failure: nothing about the host is
-// wrong, and retrying the same plan cannot change the answer until the host is
-// migrated. The seam classifies it, so the handler never has to guess from
-// prose.
-var errPlanHandlerAbsent = errors.New("hub: the remote hub predates the deploy pipeline's running handler")
+var errPlanHandlerAbsent = hosts.ErrPlanHandlerAbsent
 
-// PlanHandlerAbsentError is how a probe seam outside this package reports the
-// §6 `handler-absent` arm — a remote build that predates the deploy pipeline's
-// running handler. A seam wraps it (or returns it directly) to answer
-// errors.Is against errPlanHandlerAbsent, which the handler classifies on.
-type PlanHandlerAbsentError struct{}
-
-func (PlanHandlerAbsentError) Error() string { return errPlanHandlerAbsent.Error() }
-
-// Unwrap makes every handler-absent refusal answer errors.Is against
-// errPlanHandlerAbsent.
-func (PlanHandlerAbsentError) Unwrap() error { return errPlanHandlerAbsent }
+// PlanHandlerAbsentError is how a probe seam reports the handler-absent arm.
+type PlanHandlerAbsentError = hosts.PlanHandlerAbsentError
 
 // planNoTokenTerminal is §10's reason table: the arms a retry cannot clear on
 // its own are terminal; the five retryable arms (unattached, refresh-failed,
@@ -651,7 +637,7 @@ func (m *hubHostManager) retainedAttachDiagnostic(entry hostreg.Host) *appwire.H
 	if m.cfg.state == nil {
 		return nil
 	}
-	return m.cfg.state.lastDiagnostic(entry.Name, entry.Generation)
+	return m.cfg.state.LastDiagnostic(entry.Name, entry.Generation)
 }
 
 func (m *hubHostManager) willPushTarget(goos, goarch string) bool {

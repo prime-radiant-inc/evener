@@ -528,7 +528,7 @@ Zero or negative intervals select 12 hours.
 `evener/marketplace/updated` and `evener/plugin/updated` for their
 respective changes. A catalog refresh can notify clients even when
 no plugin changed. Reread the affected list. A lost
-[remote checkNow response](../../cmd/evener-hub/app_host_admin.go)
+[remote checkNow response](../../cmd/evener-hub/internal/hosts/admin.go)
 can leave the outcome unknown. Inspect the selected host before retrying.
 
 ### Maintain the agent workflow

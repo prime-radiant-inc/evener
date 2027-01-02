@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	hostspkg "primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmd/evener-hub/internal/sshconn"
 	"primeradiant.com/evener/internal/testwait"
@@ -868,7 +869,7 @@ func TestHostManageRuntimeSourceMatchesStartupNilOnlineSignal(t *testing.T) {
 	// attached-only client behind it.
 	live = true
 	recorder := newRecordingBroadcaster()
-	controller := newHubHostAdminController(recorder, hosts, sources)
+	controller := hostspkg.NewAdminController(recorder, hosts, sources)
 	if _, err := controller.Request(context.Background(), appwire.HostRequestParams{
 		Host:   "side",
 		Method: appwire.MethodEvenerInstanceList,
@@ -1884,9 +1885,9 @@ func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 	f := newUpdateFixture(t)
 	// Retained state for a name the fixture does not hold live: the facts of a
 	// row that once rendered attached.
-	f.m.cfg.state.recordKnown(appwire.HostRow{
+	f.m.cfg.state.RecordKnown(appwire.HostRow{
 		Name: "fresh", Attached: true, ServerName: "remote-hub", ServerVersion: "0.1.0",
-	}, hostFactsValidity{handshake: true}, 1)
+	}, hostspkg.FactsValidity{Handshake: true}, 1)
 	// The generation counter at its maximum: the add's Stamp cannot mint an
 	// identity, so Add restores the detached retained state and commits nothing.
 	f.m.cfg.hosts.SeedHighWater(map[string]hostreg.HighWater{"exhausted": {Generation: math.MaxUint64}})
@@ -1898,7 +1899,7 @@ func TestHostManageAddRefusalKeepsRetainedState(t *testing.T) {
 	}
 	// The refused add left the retained state exactly as it was.
 	row := appwire.HostRow{Name: "fresh"}
-	f.m.cfg.state.apply(&row, 1)
+	f.m.cfg.state.Apply(&row, 1)
 	if row.ServerName != "remote-hub" || row.ServerVersion != "0.1.0" {
 		t.Fatalf("the refused add dropped the name's retained state: %+v", row)
 	}

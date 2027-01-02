@@ -1194,7 +1194,7 @@ func TestProvisionWorker_DroppedBridgeAndUnknownMutationOutcome(t *testing.T) {
 				return hostAdminReply{closeConn: true}
 			}, false)
 			fixture, _ := newProvisionWorkerStoreFixture(t, client, calls)
-			remote, err := fixture.provisioner.admin.remoteSourceFor(fixture.hostEntry.Name)
+			remote, err := fixture.provisioner.admin.RemoteSourceFor(fixture.hostEntry.Name)
 			if err != nil {
 				t.Fatal(err)
 			}

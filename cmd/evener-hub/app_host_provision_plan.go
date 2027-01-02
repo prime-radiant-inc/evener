@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/launchconfig"
@@ -28,7 +29,7 @@ import (
 // item vocabulary and the remote dispatch seam are the contract between them.
 type hubHostProvisioner struct {
 	hosts     *hubHostManager
-	admin     *hubHostAdminController
+	admin     *hosts.AdminController
 	instances *hubInstancesController
 	plugins   *hubPluginsController
 	agentsDoc *agentsDocStore
@@ -78,7 +79,7 @@ func (p *hubHostProvisioner) Plan(ctx context.Context, params appwire.HostProvis
 	if !attached || client == nil {
 		return resp, nil
 	}
-	remote, err := p.admin.remoteSourceFor(entry.Name)
+	remote, err := p.admin.RemoteSourceFor(entry.Name)
 	if err != nil {
 		return appwire.HostProvisionPlanResponse{}, err
 	}
@@ -223,7 +224,7 @@ func supplementaryAuthNeeded(local planLocalState, inventory *planInventory) boo
 			if known[strings.ToLower(strings.TrimSpace(name))] {
 				continue
 			}
-			if value, ok := local.creds.Get(name); ok && classifyStoredCredential(value) != credKindUnrecognized {
+			if value, ok := local.creds.Get(name); ok && hosts.ClassifyStoredCredential(value) != hosts.CredKindUnrecognized {
 				return true
 			}
 		}

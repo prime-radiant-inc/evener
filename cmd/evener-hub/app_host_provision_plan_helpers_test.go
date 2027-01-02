@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostops"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hostreg"
+	hostspkg "primeradiant.com/evener/cmd/evener-hub/internal/hosts"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/internal/plugins"
@@ -128,7 +129,7 @@ func newProvisionPlanFixtureWithRemote(
 		option(&cfg, fixture)
 	}
 	manager := newHubHostManager(sources, nil, cfg, "", hosts, nil)
-	admin := newHubHostAdminController(newRecordingBroadcaster(), hosts, sources)
+	admin := hostspkg.NewAdminController(newRecordingBroadcaster(), hosts, sources)
 
 	dir := t.TempDir()
 	configRoot := filepath.Join(dir, "config")
