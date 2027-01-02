@@ -1867,3 +1867,60 @@ func TestToolsOnlyResumeRecoversDurableRecoveryState(t *testing.T) {
 		}
 	})
 }
+
+func TestToolsOnlyExternalNotesSyncAndURLRemove(t *testing.T) {
+	t.Parallel()
+	workDir := t.TempDir()
+	env := execenv.NewLocalExecutionEnvironment(workDir)
+	t.Cleanup(env.Cleanup)
+	prof := provider.NewExternalHarnessProfile(provider.ExternalHarnessProfileOptions{
+		HarnessID: "test-harness",
+	})
+	sess, err := NewSession(nil, prof, env, SessionConfig{
+		ToolsOnly: true,
+		StateDir:  t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+
+	entry := schema.SessionURL{
+		ID:      "url-1",
+		URL:     "https://saved.test/a",
+		Label:   "doc",
+		AddedBy: "agent",
+		AddedAt: 1700000000,
+	}
+	sess.SyncExternalNotes("ext-human", "ext-agent", []schema.SessionURL{entry})
+	if human, agent, urls, _ := sess.notesProjectionSnapshot(); human != "ext-human" || agent != "ext-agent" || len(urls) != 1 || urls[0] != entry {
+		t.Fatalf("after SyncExternalNotes = (%q, %q, %+v)", human, agent, urls)
+	}
+
+	sess.SyncExternalHumanNote("ext-human-2")
+	if human, agent, urls, _ := sess.notesProjectionSnapshot(); human != "ext-human-2" || agent != "ext-agent" || len(urls) != 1 || urls[0] != entry {
+		t.Fatalf("after SyncExternalHumanNote = (%q, %q, %+v)", human, agent, urls)
+	}
+
+	if removed, err := sess.RunExternalURLRemove(entry.ID, func() (bool, error) { return false, nil }); err != nil || removed {
+		t.Fatalf("RunExternalURLRemove(false, nil) = (%v, %v)", removed, err)
+	}
+	if _, _, urls, _ := sess.notesProjectionSnapshot(); len(sess.SessionURLsForTest()) != 1 || len(urls) != 1 {
+		t.Fatalf("noop RunExternalURLRemove modified state: staged=%+v committed=%+v", sess.SessionURLsForTest(), urls)
+	}
+
+	persistErr := errors.New("persist failed")
+	if removed, err := sess.RunExternalURLRemove(entry.ID, func() (bool, error) { return true, persistErr }); !errors.Is(err, persistErr) || !removed {
+		t.Fatalf("RunExternalURLRemove(err) = (%v, %v)", removed, err)
+	}
+	if _, _, urls, _ := sess.notesProjectionSnapshot(); len(sess.SessionURLsForTest()) != 1 || len(urls) != 1 {
+		t.Fatalf("failed RunExternalURLRemove modified state: staged=%+v committed=%+v", sess.SessionURLsForTest(), urls)
+	}
+
+	if removed, err := sess.RunExternalURLRemove(entry.ID, func() (bool, error) { return true, nil }); err != nil || !removed {
+		t.Fatalf("RunExternalURLRemove(true, nil) = (%v, %v)", removed, err)
+	}
+	if _, _, urls, _ := sess.notesProjectionSnapshot(); len(sess.SessionURLsForTest()) != 0 || len(urls) != 0 {
+		t.Fatalf("RunExternalURLRemove left entry: staged=%+v committed=%+v", sess.SessionURLsForTest(), urls)
+	}
+}

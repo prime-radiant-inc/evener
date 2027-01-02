@@ -267,7 +267,7 @@ func TestManagerJobWatchOrdinaryBranchDecidedAtCompose(t *testing.T) {
 	}
 	root.mu.Lock()
 	root.hub.SetEnabled(false)
-	root.hub.Compose(sessionHubHost{s: root})
+	root.composeHubToolsLocked()
 	root.reg.Remove("job_watch")
 	if err := root.reg.Register(stub); err != nil {
 		root.mu.Unlock()
@@ -279,7 +279,7 @@ func TestManagerJobWatchOrdinaryBranchDecidedAtCompose(t *testing.T) {
 	// The runtime mutation the compose/execution gap exposes: the ordinary
 	// tool disappears while the previously composed wrapper is still callable.
 	root.hub.SetEnabled(false)
-	root.hub.Compose(sessionHubHost{s: root})
+	root.composeHubToolsLocked()
 	root.reg.Remove("job_watch")
 	root.hub.SetEnabled(true)
 	root.rebuildToolDefsCache()
