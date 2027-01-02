@@ -799,10 +799,6 @@ func (s *Session) reflectDurableClientSteering() {
 	s.admission.ReflectClientSteering(s.admissionHost(), s.clientMutations)
 }
 
-func pendingSteeringActor(pending appwire.PendingMutation) schema.SessionActor {
-	return admission.PendingSteeringActor(pending)
-}
-
 func clientSteeringFromSnapshot(snapshot mutationstore.Snapshot) []steeringMessage {
 	return admission.ClientSteeringFromSnapshot(snapshot)
 }

@@ -612,10 +612,6 @@ func queueHeadClaimable(snapshot *mutationstore.Snapshot, steering steeringSampl
 	return admission.QueueHeadClaimable(snapshot, steering)
 }
 
-func startWaitsAheadOf(snapshot *mutationstore.Snapshot, queuedTurnID string) bool {
-	return admission.StartWaitsAheadOf(snapshot, queuedTurnID)
-}
-
 func (s *Session) pushQueueHead(entry queuedInput) error {
 	if !entry.HasContent() {
 		return nil

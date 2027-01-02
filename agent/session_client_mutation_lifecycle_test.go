@@ -1462,7 +1462,7 @@ func openMemHeadlessStoreForTest(t *testing.T, fs afero.Fs, stateDir string) *He
 	if err != nil {
 		t.Fatalf("mutationstore.New: %v", err)
 	}
-	return &HeadlessClientMutationStore{HeadlessStore: admission.NewHeadlessStoreFrom(store, HeadlessClientMutationConfig{})}
+	return &HeadlessClientMutationStore{headlessStore: admission.NewHeadlessStoreFrom(store, HeadlessClientMutationConfig{})}
 }
 
 func newMemHeadlessStoreForTest(t *testing.T) (*HeadlessClientMutationStore, afero.Fs, string) {

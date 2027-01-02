@@ -45,7 +45,7 @@ Expect `queue revision changed`, outcome `notAccepted`, and all
 three entries intact. Read the queue again before deciding what to
 send. A new decision needs a new mutation ID.
 
-See [prepareDrainAsSteerInput and preparePromoteQueuedInput](../../agent/session_client_mutation_input.go).
+See [prepareDrainAsSteerInput and preparePromoteQueuedInput](../../agent/internal/admission/headless.go).
 The revision protects a choice over the whole queue. An entry ID
 protects a choice of one row even if its index changes. Run these
 checks away from the last step so the turn stays open for delivery.

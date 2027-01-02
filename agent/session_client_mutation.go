@@ -1222,30 +1222,53 @@ func applyHumanNoteCommit(snapshot *mutationstore.Snapshot, record *mutationstor
 	return admission.ApplyHumanNoteCommit(snapshot, record, stored, changed)
 }
 
-// Exported headless client-mutation types delegated to internal/admission.
-type (
-	HeadlessClientMutationConfig = admission.HeadlessConfig
-	HeadlessInputKind            = admission.HeadlessInputKind
-	HeadlessSteeringInput        = admission.HeadlessSteeringInput
-	HeadlessInputClaim           = admission.HeadlessInputClaim
-	HeadlessInterruptSample      = admission.HeadlessInterruptSample
-	HeadlessTranscriptTurn       = admission.HeadlessTranscriptTurn
-	HeadlessCompletion           = admission.HeadlessCompletion
-	HeadlessTranscriptIndex      = admission.HeadlessTranscriptIndex
-	HeadlessRecoveredOutcome     = admission.HeadlessRecoveredOutcome
-	HeadlessRecovery             = admission.HeadlessRecovery
+// HeadlessClientMutationConfig configures a headless client-mutation store.
+type HeadlessClientMutationConfig = admission.HeadlessConfig
+
+// HeadlessInputKind names the input a claimed prompt carries.
+type HeadlessInputKind = admission.HeadlessInputKind
+
+// HeadlessSteeringInput is one pending steering entry claimed for a prompt turn.
+type HeadlessSteeringInput = admission.HeadlessSteeringInput
+
+// HeadlessInputClaim is the input one ACP prompt turn delivers.
+type HeadlessInputClaim = admission.HeadlessInputClaim
+
+// HeadlessInterruptSample is the worker's live view of the turn a Stop cancels.
+type HeadlessInterruptSample = admission.HeadlessInterruptSample
+
+// HeadlessTranscriptTurn is the transcript's mark for one client mutation.
+type HeadlessTranscriptTurn = admission.HeadlessTranscriptTurn
+
+// HeadlessCompletion is a recorded completion row's outcome.
+type HeadlessCompletion = admission.HeadlessCompletion
+
+// HeadlessTranscriptIndex is the transcript view passed to RecoverTranscribed.
+type HeadlessTranscriptIndex = admission.HeadlessTranscriptIndex
+
+// HeadlessRecoveredOutcome tells the worker to record a completion row for a
+// turn the previous owner left open.
+type HeadlessRecoveredOutcome = admission.HeadlessRecoveredOutcome
+
+// HeadlessRecovery is the result of reconciling a reopened snapshot against the transcript.
+type HeadlessRecovery = admission.HeadlessRecovery
+
+// Headless input kinds returned in HeadlessInputClaim.Kind.
+const (
+	// HeadlessInputStart is a turn/start prompt.
+	HeadlessInputStart = "start"
+	// HeadlessInputQueue is a queued message becoming its turn.
+	HeadlessInputQueue = "queue"
+	// HeadlessInputSteering is a carrier turn whose only input is pending user steering.
+	HeadlessInputSteering = "steering"
 )
 
-const (
-	HeadlessInputStart    = admission.HeadlessInputStart
-	HeadlessInputQueue    = admission.HeadlessInputQueue
-	HeadlessInputSteering = admission.HeadlessInputSteering
-)
+type headlessStore = admission.HeadlessStore
 
 // HeadlessClientMutationStore runs client mutations for an owner with no native
 // Session (an ACP worker).
 type HeadlessClientMutationStore struct {
-	*admission.HeadlessStore
+	*headlessStore
 }
 
 // NewHeadlessClientMutationStore loads the session's existing snapshot, or
@@ -1255,7 +1278,7 @@ func NewHeadlessClientMutationStore(stateDir, sessionID string, cfg HeadlessClie
 	if err != nil {
 		return nil, err
 	}
-	return &HeadlessClientMutationStore{HeadlessStore: inner}, nil
+	return &HeadlessClientMutationStore{headlessStore: inner}, nil
 }
 
 // HeadlessUserInputTurn builds the transcript row for a start or queued input.
