@@ -12,8 +12,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/internal/oauthservertest"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -1198,115 +1200,120 @@ func TestAuthenticator_DispatchedRefreshTimeoutChallengePersistence(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store := newTestStore(t)
-			cfg := transportTestConfig()
-			server, script := newTransportOAuthServer(t)
-			endpoint := server.URL + "/mcp"
-			headerPRM := server.URL + tc.prmPath
-			script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
-			script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(server.URL, server.URL))
-			finalResponse := transportChallengeResponse(headerPRM, "invalid_token", tc.scope)
-			if !tc.wantChallenge {
-				finalResponse = oauthScriptResponse{
-					Status:  http.StatusUnauthorized,
-					Headers: map[string]string{"WWW-Authenticate": `Bearer error="invalid_token"`},
+			// On the bubble's clock a dispatched refresh can only time out
+			// once its request is waiting at the token endpoint.
+			synctest.Test(t, func(t *testing.T) {
+				store := newTestStore(t)
+				cfg := transportTestConfig()
+				script := newOAuthScript()
+				server := wrapOAuthTestServer(oauthservertest.NewInMemoryServer(t, script.Script), script)
+				endpoint := server.URL + "/mcp"
+				headerPRM := server.URL + tc.prmPath
+				script.handleJSON("/prm", flowTestProtectedResource(endpoint, []string{"files:read"}, server.URL))
+				script.handleJSON("/.well-known/oauth-authorization-server", oauthAuthServerMetadataAt(server.URL, server.URL))
+				finalResponse := transportChallengeResponse(headerPRM, "invalid_token", tc.scope)
+				if !tc.wantChallenge {
+					finalResponse = oauthScriptResponse{
+						Status:  http.StatusUnauthorized,
+						Headers: map[string]string{"WWW-Authenticate": `Bearer error="invalid_token"`},
+					}
 				}
-			}
-			script.handle("/mcp",
-				transportChallengeResponse(server.URL+"/prm", "", "files:read"),
-				transportOKResponse(),
-				finalResponse,
-			)
-			var tokenGate *oauthGate
-			if !tc.unsent {
-				tokenGate = newOAuthGate(t)
-				script.handle("/token", oauthScriptResponse{
-					Before: func(_ http.ResponseWriter, r *http.Request) bool {
-						_ = store.DeleteChallenge(endpoint)
-						tokenGate.Reach()
-						tokenGate.Await(r.Context())
-						panic(http.ErrAbortHandler)
-					},
+				script.handle("/mcp",
+					transportChallengeResponse(server.URL+"/prm", "", "files:read"),
+					transportOKResponse(),
+					finalResponse,
+				)
+				var tokenGate *oauthGate
+				if !tc.unsent {
+					tokenGate = newOAuthGate(t)
+					script.handle("/token", oauthScriptResponse{
+						Before: func(_ http.ResponseWriter, r *http.Request) bool {
+							_ = store.DeleteChallenge(endpoint)
+							tokenGate.Reach()
+							tokenGate.Await(r.Context())
+							panic(http.ErrAbortHandler)
+						},
+					})
+				}
+				seedAccess, seedRefresh := "warm-tok-1", "warm-ref-1"
+				if tc.unsent {
+					seedAccess, seedRefresh = "warm-tok-unsent", "warm-ref-unsent"
+				}
+				rec := seedTransportToken(t, store, server.URL, endpoint, seedAccess, seedRefresh)
+				rec.SignInID = "signin-" + tc.scope
+				saveStoreTestToken(t, store, rec)
+				httpClient := server.Client
+				if tc.unsent {
+					httpClient = &http.Client{
+						Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
+							return nil, context.DeadlineExceeded
+						}),
+					}
+				}
+				auth := NewAuthenticator(store, server.Client)
+				auth.Now = func() time.Time { return transportTestNow }
+				auth.Manager = NewTokenManager(store, ManagerOptions{
+					HTTPClient:     httpClient,
+					Now:            auth.Now,
+					RefreshTimeout: tc.refreshTimeout,
 				})
-			}
-			seedAccess, seedRefresh := "warm-tok-1", "warm-ref-1"
-			if tc.unsent {
-				seedAccess, seedRefresh = "warm-tok-unsent", "warm-ref-unsent"
-			}
-			rec := seedTransportToken(t, store, server.URL, endpoint, seedAccess, seedRefresh)
-			rec.SignInID = "signin-" + tc.scope
-			saveStoreTestToken(t, store, rec)
-			httpClient := server.Client
-			if tc.unsent {
-				httpClient = &http.Client{
-					Transport: roundTripperFunc(func(*http.Request) (*http.Response, error) {
-						return nil, context.DeadlineExceeded
-					}),
-				}
-			}
-			auth := NewAuthenticator(store, server.Client)
-			auth.Now = func() time.Time { return transportTestNow }
-			auth.Manager = NewTokenManager(store, ManagerOptions{
-				HTTPClient:     httpClient,
-				Now:            auth.Now,
-				RefreshTimeout: tc.refreshTimeout,
-			})
-			t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
-			client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
-			if err != nil {
-				t.Fatalf("NewHTTPClient: %v", err)
-			}
-			transportWarmUp(t, client, endpoint)
-			if tc.unsent {
-				if err := store.DeleteChallenge(endpoint); err != nil {
-					t.Fatalf("DeleteChallenge: %v", err)
-				}
-				resp, err := client.Get(endpoint)
-				if resp != nil {
-					closeResponse(resp)
-				}
-				requireAuthErrorKind(t, err, tc.wantKind)
-				if ch, found, loadErr := store.LoadChallenge(endpoint); loadErr != nil || found {
-					t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want no challenge persisted on transient timeout", ch, found, loadErr)
-				}
-				return
-			}
-			if tc.abandonRequest {
-				reqCtx, cancelReq := context.WithCancel(context.Background())
-				defer cancelReq()
-				req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+				t.Cleanup(func() { _ = auth.WaitPendingRefreshes(context.Background()) })
+				client, err := auth.NewHTTPClient(nil, endpoint, cfg, ClientOptions{})
 				if err != nil {
-					t.Fatalf("NewRequestWithContext: %v", err)
+					t.Fatalf("NewHTTPClient: %v", err)
 				}
-				errCh := make(chan error, 1)
-				go func() {
-					resp, callErr := client.Do(req)
+				transportWarmUp(t, client, endpoint)
+				if tc.unsent {
+					if err := store.DeleteChallenge(endpoint); err != nil {
+						t.Fatalf("DeleteChallenge: %v", err)
+					}
+					resp, err := client.Get(endpoint)
 					if resp != nil {
 						closeResponse(resp)
 					}
-					errCh <- callErr
-				}()
-				testwait.Receive(t, "the dispatched refresh to reach /token", tokenGate.Reached())
-				cancelReq()
-				requireAuthErrorKind(t, <-errCh, tc.wantKind)
-				if waitErr := auth.WaitPendingRefreshes(context.Background()); waitErr != nil {
-					t.Fatalf("WaitPendingRefreshes: %v", waitErr)
+					requireAuthErrorKind(t, err, tc.wantKind)
+					if ch, found, loadErr := store.LoadChallenge(endpoint); loadErr != nil || found {
+						t.Fatalf("LoadChallenge = (%+v, found=%v, err=%v), want no challenge persisted on transient timeout", ch, found, loadErr)
+					}
+					return
 				}
-			} else {
-				resp, err := client.Get(endpoint)
-				if resp != nil {
-					closeResponse(resp)
+				if tc.abandonRequest {
+					reqCtx, cancelReq := context.WithCancel(context.Background())
+					defer cancelReq()
+					req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+					if err != nil {
+						t.Fatalf("NewRequestWithContext: %v", err)
+					}
+					errCh := make(chan error, 1)
+					go func() {
+						resp, callErr := client.Do(req)
+						if resp != nil {
+							closeResponse(resp)
+						}
+						errCh <- callErr
+					}()
+					testwait.Receive(t, "the dispatched refresh to reach /token", tokenGate.Reached())
+					cancelReq()
+					requireAuthErrorKind(t, <-errCh, tc.wantKind)
+					if waitErr := auth.WaitPendingRefreshes(context.Background()); waitErr != nil {
+						t.Fatalf("WaitPendingRefreshes: %v", waitErr)
+					}
+				} else {
+					resp, err := client.Get(endpoint)
+					if resp != nil {
+						closeResponse(resp)
+					}
+					requireAuthErrorKind(t, err, tc.wantKind)
+					if tc.wantDeadline && !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("error = %v, want wrapped context.DeadlineExceeded", err)
+					}
 				}
-				requireAuthErrorKind(t, err, tc.wantKind)
-				if tc.wantDeadline && !errors.Is(err, context.DeadlineExceeded) {
-					t.Fatalf("error = %v, want wrapped context.DeadlineExceeded", err)
+				stored := transportMustLoadToken(t, store, server.URL, endpoint)
+				if stored.State != TokenStateReauthRequired {
+					t.Fatalf("token state = %q, want reauth_required", stored.State)
 				}
-			}
-			stored := transportMustLoadToken(t, store, server.URL, endpoint)
-			if stored.State != TokenStateReauthRequired {
-				t.Fatalf("token state = %q, want reauth_required", stored.State)
-			}
-			requirePersistedChallengeFingerprint(t, store, client, endpoint, headerPRM, tc.scope)
+				requirePersistedChallengeFingerprint(t, store, client, endpoint, headerPRM, tc.scope)
+			})
 		})
 	}
 }
