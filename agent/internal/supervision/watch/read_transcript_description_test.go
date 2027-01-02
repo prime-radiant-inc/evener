@@ -1,4 +1,4 @@
-package tool_test
+package watch_test
 
 import (
 	"strings"
