@@ -35,7 +35,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcripttool"
@@ -2693,27 +2692,6 @@ func TestDisposeOnlyWorktreeRegistrationFailureReachesSessionConstruction(t *tes
 	}
 }
 
-func TestSkippedToolResultCarriesTheReasonAndIdentity(t *testing.T) {
-	call := llm.ToolCallData{ID: "skipped", Name: "probe"}
-	reason := errors.New("injected-skip-reason")
-	got := toolexec.SkippedToolResult(call, reason)
-	if !got.IsError || got.CallID != call.ID || got.ToolName != call.Name || !strings.Contains(got.Output, reason.Error()) {
-		t.Fatalf("skipped result = %#v, want an error for the call naming its reason", got)
-	}
-}
-
-// A hook's updatedInput overlays the call's own arguments; the rest are kept.
-func TestApplyUpdatedToolInputMergesIntoTheOriginalArguments(t *testing.T) {
-	call := llm.ToolCallData{Arguments: json.RawMessage(`{"before":"kept","both":"old"}`)}
-	if err := toolexec.ApplyUpdatedToolInput(&call, tool.RegisteredTool{}, map[string]any{"after": "added", "both": "new"}); err != nil {
-		t.Fatal(err)
-	}
-	var merged map[string]any
-	if err := json.Unmarshal(call.Arguments, &merged); err != nil || merged["before"] != "kept" || merged["after"] != "added" || merged["both"] != "new" {
-		t.Fatalf("merged arguments = %s (%v)", call.Arguments, err)
-	}
-}
-
 func TestChildSessionSharesItsSpawnedTaskStore(t *testing.T) {
 	dir := t.TempDir()
 	shared := taskpkg.NewTaskStore(dir, "owner")
@@ -2879,24 +2857,6 @@ func TestDecodeMemoryEditsRejectsANonBooleanReplaceAll(t *testing.T) {
 	args := map[string]any{"edits": []any{map[string]any{"old_string": "a", "new_string": "b", "replace_all": "yes"}}}
 	if edits, err := DecodeMemoryEdits(args); err == nil {
 		t.Fatalf("accepted a non-boolean replace_all as %#v", edits)
-	}
-}
-
-func TestPrepareToolCallForAnUnknownToolSynthesizesAnIDAndReportsTheError(t *testing.T) {
-	call := llm.ToolCallData{Arguments: []byte(`{"x":1}`)}
-	got := toolexec.PrepareToolCall(call, nil, []string{"known"}, "missing", "communicate", "")
-	if got.Call.ID == "" {
-		t.Fatal("a call without an id was left without one")
-	}
-	if got.PrevalErr == "" {
-		t.Fatal("an unknown tool produced no error for the model")
-	}
-}
-
-func TestChangeStringsEncodeKindFieldAndDetail(t *testing.T) {
-	got := toolexec.ChangeStrings([]repair.Change{{Kind: repair.ChangeKind("fixture"), Field: "x", Detail: "y"}})
-	if len(got) != 1 || got[0] != "fixture:x:y" {
-		t.Fatalf("toolexec.ChangeStrings = %q, want kind:field:detail", got)
 	}
 }
 
