@@ -776,19 +776,20 @@ public final class TranscriptPresentation {
         let words = findWords(find.query)
         guard !words.isEmpty else { return }
         let blocks = blocks.map(TranscriptMatch.searchBlock)
+        let olderCursor = thread.model?.olderCursor
         let searcher = findSearcher
         findSearch = Task { [weak self] in
             let matches = await searcher.matches(of: words, in: blocks)
             guard !Task.isCancelled, let self else { return }
             findSearch = nil
             guard let matches, transcript.loaded, transcript.displayInstance == arrangedInstance else { return }
-            publishFindMatches(matches)
+            publishFindMatches(matches, olderCursor: olderCursor)
         }
     }
 
     /// The reader may have picked a different passage while the scan ran.
     /// Use the reading place only until the first selection.
-    private func publishFindMatches(_ matches: [TranscriptMatch]) {
+    private func publishFindMatches(_ matches: [TranscriptMatch], olderCursor: String?) {
         guard var find else { return }
         if find.previousPassage != nil || matches != find.results {
             find.previousPassage = nil
@@ -809,7 +810,10 @@ public final class TranscriptPresentation {
         // for a busy stream to stop before honoring the reader's taps.
         findNavigationDeferred = findNeedsRefresh && !pendingFindNavigation.isEmpty && !findNavigationDeferred
         if searchingEarlier {
-            continueSearchingEarlier()
+            // Search a page that arrived during the scan before deciding to wrap.
+            if !findNeedsRefresh || olderCursor == thread.model?.olderCursor {
+                continueSearchingEarlier()
+            }
         } else if !findNavigationDeferred {
             resumePendingFindNavigation()
         }

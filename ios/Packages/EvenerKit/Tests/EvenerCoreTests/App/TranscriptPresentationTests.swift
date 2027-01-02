@@ -655,7 +655,8 @@ struct TranscriptPresentationTests {
         #expect(after.searchText == "alpha needle")
     }
 
-    @Test func findEarlierPagingContinuesWhileStreamingAdvancesBlocks() async throws {
+    @Test(arguments: [false, true])
+    func findEarlierPagingContinuesWhileStreamingAdvancesBlocks(_ streamFirst: Bool) async throws {
         let (wire, hub, handle) = try await indexedSearchConversation(
             latestTurn: Kit.turn("dense", 31, denseFindItems()))
         defer { handle.release(); hub.shutDown() }
@@ -683,10 +684,13 @@ struct TranscriptPresentationTests {
                 $0.text = "floofmark sigma e"
             },
         ])
-        wire.reply(frame, Kit.page([older], nextCursor: ""))
-        try await settled("the older page refresh starts") {
-            presentation.blocks.contains { $0.turnId == "older" } && presentation.findSearching
+        func deliverPage() async throws {
+            wire.reply(frame, Kit.page([older], nextCursor: ""))
+            try await settled("the older page refresh starts") {
+                presentation.blocks.contains { $0.turnId == "older" } && presentation.findSearching
+            }
         }
+        if !streamFirst { try await deliverPage() }
         let streamedTexts = ["floofmark uno e", "floofmark dos e", "floofmark sol e"]
         for (index, text) in streamedTexts.enumerated() {
             let item = Kit.item("dense", UInt(64 + index)) { item in
@@ -698,8 +702,14 @@ struct TranscriptPresentationTests {
             try await settled("the streamed row \(index) is arranged") {
                 presentation.blocks.contains { $0.searchText.contains(text) }
             }
+            let pageDuringScan = streamFirst && index == 0
+            if pageDuringScan {
+                try #require(presentation.findSearching)
+                try await deliverPage()
+            }
+            let expected = pageDuringScan ? 7169 : 7170 + index
             try await settled("the publication \(index) lands") {
-                presentation.find?.results.count == 7170 + index
+                presentation.find?.results.count == expected
             }
         }
         let selected = try #require(presentation.find?.selected)
