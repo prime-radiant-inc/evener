@@ -1264,9 +1264,9 @@ test("credential changes reload the cached model catalog and re-enter setup afte
 });
 
 test.each([
-  { name: "left off", choose: "off" },
-  { name: "Global", choose: "global" },
-  { name: "This project", choose: "project" },
+  { name: "off", choose: "off" },
+  { name: "all projects", choose: "all" },
+  { name: "this project only", choose: "project" },
 ] as const)("Manager setup and scope reach the wire only when chosen ($name)", async ({ choose }) => {
   const user = setupUser();
   const client = teamConnectClient({
@@ -1283,20 +1283,16 @@ test.each([
   await user.click(screen.getByTestId("spawn-advanced-summary"));
   const panel = screen.getByTestId("spawn-advanced-options");
   const managerRole = await within(panel).findByTestId("spawn-manager-role");
-  const toggle = within(managerRole).getByRole("switch");
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(within(managerRole).queryByRole("radiogroup")).toBeNull();
+  expect(within(managerRole).queryByRole("switch")).toBeNull();
+  const radios = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
+  expect(radios).toHaveLength(3);
+  expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+  const target = choose === "off" ? 0 : choose === "all" ? 1 : 2;
   if (choose !== "off") {
-    await user.click(toggle);
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    const radios = within(managerRole).getAllByRole("radio");
-    expect(radios).toHaveLength(2);
-    expect(radios[0]?.getAttribute("aria-checked")).toBe("true");
-    expect(radios[1]?.getAttribute("aria-checked")).toBe("false");
-    if (choose === "project") {
-      await user.click(radios[1] as HTMLElement);
-      expect(radios[1]?.getAttribute("aria-checked")).toBe("true");
-    }
+    await user.click(radios[target] as HTMLElement);
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(
+      ["true", "false", "false"].map((_, index) => (index === target ? "true" : "false")),
+    );
   }
   // The launch draft owns the choice, so a pane remount mid-edit keeps it.
   expect(spawnDraftsStore.getState().current?.fields.getState()).toMatchObject({
