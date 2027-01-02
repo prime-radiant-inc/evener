@@ -221,6 +221,9 @@ private struct QuestionComposer: View {
         HStack(alignment: .center, spacing: Space.m) {
             if let next, !canSend {
                 Button {
+                    // The next question may take an option, so the keyboard goes
+                    // and the question gets its room back.
+                    focused = false
                     store.setActive(next, in: batch.id)
                 } label: {
                     Label {
