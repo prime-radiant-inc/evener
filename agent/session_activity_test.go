@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
 	"primeradiant.com/evener/internal/testwait"
@@ -2032,5 +2033,44 @@ func TestSessionActivityDelegateAdmissionNoticeCarriesKnownJobCount(t *testing.T
 	})
 	if summary.Delegates.Total != 1 || !summary.Jobs.Known || summary.Jobs.Total != 0 {
 		t.Fatalf("summary after admission=%+v", summary)
+	}
+}
+
+func TestSessionActivityToolsOnlyRootObservesLiveWatch(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{
+		StateDir:  t.TempDir(),
+		ToolsOnly: true,
+		testOnly:  testConfig{skipGitSnapshot: true, minimalSystemPrompt: true},
+	}))
+	if s.delegateController != nil {
+		t.Fatal("ToolsOnly session unexpectedly created a delegateController")
+	}
+	jm, err := sessionJobManager(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jm.configureWatch(watch.Request{
+		Source:       "self",
+		Target:       watch.Caller,
+		AfterSeconds: 600,
+		Note:         "live acp watch",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	params := appwire.SessionActivityListParams{Ref: bucketref.RefFor("", s.ID())}
+	watches, err := s.ListActivityWatches(t.Context(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(watches.Watches) != 1 || watches.Watches[0].State != appwire.SessionWatchStateArmed || !watches.Watches[0].Watch.Active {
+		t.Fatalf("ToolsOnly live watch = %+v, want armed and active", watches.Watches)
+	}
+	summary, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: params.Ref})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !summary.Watches.Known || summary.Watches.Active != 1 {
+		t.Fatalf("ToolsOnly summary watches = %+v, want Known=true Active=1", summary.Watches)
 	}
 }

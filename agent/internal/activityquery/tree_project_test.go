@@ -231,10 +231,6 @@ func stableActivitySnapshot(id, ownerSessionID, childSessionID, task string) Del
 	}
 }
 
-type activityTestError struct{ message string }
-
-func (e *activityTestError) Error() string { return e.message }
-
 // TestSortedStableActivityDelegateIDs covers sortedDelegateIDs.
 func TestSortedStableActivityDelegateIDs(t *testing.T) {
 	t.Parallel()

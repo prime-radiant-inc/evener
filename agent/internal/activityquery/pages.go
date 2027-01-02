@@ -30,13 +30,20 @@ const (
 	DefaultReadBytes = 4 << 20
 )
 
-// Host supplies point-in-time live runtime observations for one activity read.
-// Implementations own all locking; nil denotes a purely retained read.
+// Host supplies live controller ownership/ancestry snapshots for one activity
+// read. Implementations own all locking; nil denotes no delegate controller
+// (either a retained read or a ToolsOnly live ACP session).
 type Host interface {
 	// SnapshotOwners captures live controller ownership/ancestry and delegate
 	// summary facts in one lock acquisition. watches=true includes all child
 	// sessions that can physically hold receiver watches.
 	SnapshotOwners(watches bool) OwnerSnapshot
+}
+
+// LiveObserver supplies point-in-time live job and watch observations for one
+// activity read. Implementations own all locking; nil denotes a purely retained
+// read with no resident session host.
+type LiveObserver interface {
 	LiveJob(owner, jobID, ownerRef string) (appwire.JobActivityJob, bool)
 	LiveWatch(owner, watchID string) LiveWatchObservation
 	LiveWatchCount(owner, watchID string) (proven, completed bool)
@@ -71,12 +78,14 @@ type ReadDeps struct {
 	Index           *Index
 	Revision        *atomic.Uint64
 	Host            Host
+	Live            LiveObserver
 	Budget          int
 	Bytes           int64
 	WatchHistoryCap int
 	FormatWatch     func(*watch.Snapshot) appwire.EvenerWatchInfo
 	HasLiveTree     bool
 	ScanCalls       *uint64
+	initialized     bool
 }
 
 // NormalizeParams validates and normalizes a session-activity ref, scope, and limit.
@@ -110,12 +119,16 @@ func SourceCurrent(path string, source *Source) bool {
 }
 
 func (d *ReadDeps) ensureDefaults() {
+	if d.initialized {
+		return
+	}
 	if d.Budget == 0 {
 		d.Budget = MaxWorkUnits
 	}
 	if d.Bytes == 0 {
 		d.Bytes = DefaultReadBytes
 	}
+	d.initialized = true
 }
 
 func (d *ReadDeps) delegatePath() string {
@@ -300,9 +313,9 @@ func (d *ReadDeps) Summary(ctx context.Context) (appwire.SessionActivitySummary,
 				continue
 			}
 			proven := false
-			if d.Host != nil {
+			if d.Live != nil {
 				var liveCompleted bool
-				proven, liveCompleted = d.Host.LiveWatchCount(owner, id)
+				proven, liveCompleted = d.Live.LiveWatchCount(owner, id)
 				if proven {
 					if liveCompleted {
 						result.Watches.Completed++
@@ -619,8 +632,8 @@ func (d *ReadDeps) JobsPage(ctx context.Context, params appwire.SessionActivityL
 		ownerRef := bucketref.RefFor("", owner)
 		var row appwire.JobActivityJob
 		var live bool
-		if d.Host != nil {
-			row, live = d.Host.LiveJob(owner, key.ID, ownerRef)
+		if d.Live != nil {
+			row, live = d.Live.LiveJob(owner, key.ID, ownerRef)
 		}
 		if !live {
 			row = jobview.ActivityJob(record, ownerRef)
@@ -696,8 +709,8 @@ func (d *ReadDeps) WatchesPage(ctx context.Context, params appwire.SessionActivi
 			continue
 		}
 		row := d.projectRetainedSessionWatch(sourceOwner, receiver, record, source)
-		if d.Host != nil {
-			obs := d.Host.LiveWatch(sourceOwner, key.ID)
+		if d.Live != nil {
+			obs := d.Live.LiveWatch(sourceOwner, key.ID)
 			if obs.Live != nil {
 				row.Watch = *obs.Live
 				row.State = appwire.WatchState(row.Watch.Active)

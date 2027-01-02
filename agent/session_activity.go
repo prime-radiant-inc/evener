@@ -282,6 +282,10 @@ func newSessionActivityRead(stateDir, rootID string, scope appwire.SessionActivi
 	if index.controller != nil {
 		host = read
 	}
+	var live activityquery.LiveObserver
+	if root != nil {
+		live = read
+	}
 	read.deps = activityquery.ReadDeps{
 		StateDir:        stateDir,
 		RootID:          rootID,
@@ -290,6 +294,7 @@ func newSessionActivityRead(stateDir, rootID string, scope appwire.SessionActivi
 		Index:           &index.Index,
 		Revision:        &index.revision,
 		Host:            host,
+		Live:            live,
 		Budget:          activityquery.MaxWorkUnits,
 		Bytes:           activityquery.DefaultReadBytes,
 		WatchHistoryCap: watchHistoryCap,

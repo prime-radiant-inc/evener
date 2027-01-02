@@ -62,10 +62,6 @@ func testLoadStableWithAttention(ctx context.Context, stateDir, rootSessionID, s
 	return testTreeCaches().LoadStableActivityWithAttention(ctx, stateDir, rootSessionID, sessionID)
 }
 
-func testScanRootDelegateState(ctx context.Context, stateDir, rootSessionID string) (delegatestore.State, JournalState, []string, error) {
-	return testTreeCaches().ScanRootDelegateState(ctx, stateDir, rootSessionID)
-}
-
 func testProjectStableLiveTree(clock *supervision.JobActivityClock, rootID string, load func() (*SessionSnapshot, int, int, error)) (appwire.JobActivityTree, error) {
 	return ProjectStableLiveTree(clock, rootID, time.Now().UTC(), load)
 }

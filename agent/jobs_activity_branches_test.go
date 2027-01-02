@@ -105,15 +105,6 @@ func bumpFoldGeneration(t *testing.T, path string, observeAbsence func()) {
 	}
 }
 
-func decodeAgentContinuation(token, _ string) (activityquery.Continuation, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(token))
-	if err != nil {
-		return activityquery.Continuation{}, err
-	}
-	var cont activityquery.Continuation
-	return cont, json.Unmarshal(raw, &cont)
-}
-
 func seedFinishedActivityDelegate(t *testing.T, s *Session, delegateID string, descriptor delegatestore.Descriptor, started time.Time) {
 	t.Helper()
 	finish := delegateFinishFromRun(delegateTerminalRunInputs{
@@ -203,31 +194,6 @@ func savePastActivityMetaWithTreeRevision(t *testing.T, stateDir, sessionID, nam
 	}
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 		t.Fatalf("SaveSessionMeta(%s): %v", sessionID, err)
-	}
-}
-
-func pastFindDelegate(t *testing.T, root appwire.JobActivitySession, childID string) appwire.JobActivityDelegate {
-	t.Helper()
-	for _, entry := range root.Entries {
-		if entry.Delegate != nil && entry.Delegate.ChildSessionID == childID {
-			return *entry.Delegate
-		}
-	}
-	t.Fatalf("no delegate child=%q in %+v", childID, root.Entries)
-	return appwire.JobActivityDelegate{}
-}
-
-func writeRawSessionMeta(t *testing.T, path string, meta schema.SessionMeta) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("mkdir meta dir: %v", err)
-	}
-	data, err := json.Marshal(meta)
-	if err != nil {
-		t.Fatalf("marshal meta: %v", err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatalf("write meta: %v", err)
 	}
 }
 
@@ -351,23 +317,6 @@ func nestedCreatorDelegates(rootID, middleID, leafID string) (delegatestore.Desc
 	return middle, leaf
 }
 
-func seedNestedCreatorJournals(t *testing.T, stateDir, rootID, middleID, leafID string, started time.Time) {
-	t.Helper()
-	middle, leaf := nestedCreatorDelegates(rootID, middleID, leafID)
-	writePastDelegates(t, stateDir, rootID, middle, leaf)
-	s1cov_writeJobLog(t, stateDir, rootID, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_root", Type: jobstore.JobShell,
-		OwnerSessionID: rootID, VisibleToSession: rootID, StartedAt: &started,
-	})
-	s1cov_writeJobLog(t, stateDir, leafID, jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_leaf", Type: jobstore.JobShell,
-		OwnerSessionID: leafID, VisibleToSession: leafID, StartedAt: &started,
-	})
-	savePastActivityMeta(t, stateDir, rootID, "Root")
-	savePastActivityMetaWithTreeRevision(t, stateDir, middleID, "Middle", rootID, 0)
-	savePastActivityMetaWithTreeRevision(t, stateDir, leafID, "Leaf", rootID, 0)
-}
-
 func TestLiveActivityBaseAttributesNestedDelegateToCreator(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
@@ -459,14 +408,6 @@ func TestLiveActivityTreeKeepsNestedDelegatesWhenFirstHistoricalChildMetaMissing
 	if !found {
 		t.Fatalf("nested leaf jobs = %+v, want job %q", leafChild.Jobs, "job_live_leaf")
 	}
-}
-
-func delegateIDs(rows map[string]delegateSnapshot) []string {
-	ids := make([]string, 0, len(rows))
-	for id := range rows {
-		ids = append(ids, id)
-	}
-	return ids
 }
 
 // TestJobActivityTree_LiveContinuationRejectedAfterRevisionChanges asserts
