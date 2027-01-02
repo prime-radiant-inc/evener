@@ -762,6 +762,39 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(element("dock.question.send").isEnabled)
     }
 
+    /// The model and effort in the question's composer open their pickers,
+    /// as they do in the conversation's.
+    func testTheQuestionComposerOpensTheModelAndEffortPickers() {
+        launch("-demo", "-session", "question")
+        let field = waitFor("dock.question.otherField")
+        field.tap()
+        waitFor("dock.model")
+        waitFor("dock.effort")
+        shot("dock-question-model-effort")
+        tap("dock.effort")
+        waitFor("session.effort.option.low").tap()
+        waitUntilGone(element("session.effort.option.low"))
+        waitFor("dock.model")
+        dismissTranscriptKeyboard()
+        waitFor("dock.model")
+        tap("dock.model")
+        waitFor("session.model.provider")
+        shot("dock-question-model-sheet")
+    }
+
+    /// With Return sends a message off, Return in an answer adds a line and
+    /// leaves the answer unsent, as it does in the conversation's composer.
+    func testReturnInAnAnswerFollowsTheReturnToSendSetting() {
+        launch("-demo", "-session", "question")
+        let field = waitFor("dock.question.otherField")
+        field.tap()
+        field.typeText("Keep a week\nand ask again")
+        XCTAssertEqual(field.value as? String, "Keep a week\nand ask again")
+        XCTAssertTrue(waitFor("dock.question").exists, "Return sent the answer before it was finished")
+        XCTAssertTrue(waitFor("dock.question.send").isEnabled)
+        shot("dock-question-return-setting")
+    }
+
     func testAQuestionIsAnsweredInThePersonsOwnWords() {
         launch("-demo", "-session", "question")
         let field = waitFor("dock.question.otherField")

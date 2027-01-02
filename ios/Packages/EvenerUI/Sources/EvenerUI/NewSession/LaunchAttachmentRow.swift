@@ -70,6 +70,9 @@ struct LaunchAttachmentChips: View {
                     launch.removeAttachment(marker: item.marker)
                 } label: { Label("Remove attachment", systemImage: "xmark.circle") }
                     .labelStyle(.iconOnly)
+                    // A Form row fires every default-styled button in it on one
+                    // tap, so this one takes its own taps, as the composer's does.
+                    .buttonStyle(.plain)
             }
         }
         if launch.preparingAttachments > 0 { ProgressView() }

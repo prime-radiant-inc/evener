@@ -199,10 +199,10 @@ final class DockRoomTests: EvenerUITestCase {
         assertNextRevealsTheNextPrompt(shot: "room-landscape-next-question", wholeScreen: true)
     }
 
-    /// Typing an answer in landscape leaves the question, the field and Next
-    /// on screen above the keyboard. Next opens a question with nothing to
-    /// type yet, so the keyboard goes and the rest comes back.
-    func testAnsweringInLandscapeKeepsTheQuestionTheFieldAndNextInSight() {
+    /// Typing an answer in landscape keeps the field, Next and Send reachable
+    /// above the keyboard. Next opens a question with nothing to type yet, so
+    /// the keyboard goes and the rest comes back.
+    func testAnsweringInLandscapeKeepsTheFieldNextAndSendInSight() {
         launch("-demo", "busy", "-session", Self.twoQuestions)
         waitFor("dock.question")
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
@@ -214,7 +214,9 @@ final class DockRoomTests: EvenerUITestCase {
         let next = waitFor("dock.question.continue")
         waitUntilStill(next, "the answer came to rest above the keyboard")
         shot("room-landscape-answering", wholeScreen: true)
-        for control in [element("dock.question.text"), field, next] {
+        // The question and its options scroll with the transcript and can
+        // leave the room; what the person needs to answer stays in reach.
+        for control in [field, next, element("dock.question.send")] {
             assertAboveKeyboard(control)
             XCTAssertTrue(control.isHittable, "\(control) cannot be reached")
         }

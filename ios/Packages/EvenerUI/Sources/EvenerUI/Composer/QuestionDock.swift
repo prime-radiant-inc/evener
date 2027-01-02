@@ -153,13 +153,17 @@ private struct QuestionComposer: View {
     /// Whether the field has the keyboard.
     @State private var focused = false
     @State private var selection = ComposerSelection()
+    /// The model or effort picker the person opened from the composer.
+    @State private var invoked: SessionCommand?
+    @Environment(AppModel.self) private var app: AppModel?
 
     private var store: QuestionStore { scope.questions }
     private var answer: AskAnswer? { store.answers[active.key] }
 
     /// Whether the person is writing an answer: the field has the keyboard or
-    /// holds a typed answer. The capsule rests on one row until then.
-    private var isAnswering: Bool { focused || freeText?.isEmpty == false }
+    /// holds a typed answer, or a picker is open. The capsule rests on one row
+    /// until then.
+    private var isAnswering: Bool { focused || invoked != nil || freeText?.isEmpty == false }
 
     /// The questions in the batch that hold no answer yet.
     private var unanswered: [AskQuestion.ID] {
@@ -205,7 +209,7 @@ private struct QuestionComposer: View {
                     // The model and effort take the footer's room only while the
                     // person is answering; at rest the row holds the field alone.
                     if isAnswering {
-                        ComposerModelEffort(scope: scope, open: { _ in })
+                        ComposerModelEffort(scope: scope, open: { invoked = $0 })
                     }
                 }
             }
@@ -233,10 +237,19 @@ private struct QuestionComposer: View {
         }
         .padding(.leading, Space.m)
         .padding(.top, Space.s)
+        .sheet(item: $invoked) { command in
+            SessionCommandSheet(command: command, scope: scope)
+        }
         .onChange(of: focused) { _, gained in
             // An option chosen over a typed answer sets that text aside; the
             // field gives it back as soon as the person comes to write again.
             if gained, case .option = answer?.resolution { store.writeOwnAnswer(for: active.key) }
+        }
+        .onChange(of: answer?.resolution) { _, resolution in
+            // An option chosen with the keyboard still up leaves the field, so
+            // the next tap on the field is a fresh arrival and brings the
+            // typed answer back.
+            if case .option = resolution { focused = false }
         }
     }
 
@@ -257,7 +270,7 @@ private struct QuestionComposer: View {
             attachmentRanges: { [] },
             accessibilityIdentifier: "dock.question.otherField",
             accessibilityLabel: String(localized: "Your answer", comment: "Accessibility label of the field for answering a question in your own words."),
-            lines: 4, enterToSend: true,
+            lines: 4, enterToSend: enterToSend,
             send: { if canSend { send() } },
             steer: {}
         )
@@ -277,6 +290,10 @@ private struct QuestionComposer: View {
         if case .free(let text)? = answer?.resolution { return text }
         return nil
     }
+
+    /// Whether Return sends, which follows the same setting as the
+    /// conversation's composer.
+    private var enterToSend: Bool { app?.settings.enterToSend ?? true }
 
     private var unansweredHint: Text {
         batch.questions.count > 1

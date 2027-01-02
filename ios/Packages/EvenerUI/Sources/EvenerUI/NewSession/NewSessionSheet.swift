@@ -92,7 +92,6 @@ struct NewSessionSheet: View {
                         .accessibilityIdentifier("newSession.deleteDraft")
                     }
                 }
-                .sharedBackgroundVisibility(.hidden)
             }
         }
         .accessibilityIdentifier("sheet.newSession")
@@ -271,9 +270,16 @@ private struct LaunchModelEntry: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("Model", comment: "Accessibility label of the New session composer's model control."))
+            // The label names the model, so a change is heard and read back.
+            .accessibilityLabel(modelName)
             .accessibilityIdentifier("newSession.model")
         }
+    }
+
+    /// The model the session would start on, for VoiceOver.
+    private var modelName: Text {
+        let name = launch.model.map(LaunchWords.modelName) ?? String(localized: "Hub default", comment: "Value of a New session row left to the hub's default.")
+        return Text("Model, \(name)")
     }
 }
 
