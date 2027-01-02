@@ -190,9 +190,7 @@ func (s *Session) retirementEvidence() ([]RetirementBlocker, error) {
 	if s.jobManager != nil {
 		jobs := s.jobManager.retirementObservation(false)
 		local, err := jobs.Evidence(s.id)
-		for _, blocker := range local {
-			blockers = append(blockers, RetirementBlocker(blocker))
-		}
+		blockers = append(blockers, local...)
 		if err != nil {
 			return blockers, err
 		}
@@ -233,9 +231,7 @@ func (s *Session) retirementNonBlockingEvidenceWithNaming(includeNaming bool) []
 	}
 	if s.jobManager != nil {
 		jobs := s.jobManager.retirementObservation(true)
-		for _, blocker := range jobs.NonBlockingEvidence(s.id, includeNaming) {
-			blockers = append(blockers, RetirementBlocker(blocker))
-		}
+		blockers = append(blockers, jobs.NonBlockingEvidence(s.id, includeNaming)...)
 	}
 	return blockers
 }
