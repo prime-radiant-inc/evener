@@ -1526,9 +1526,11 @@ test("mints a fresh clientMutationId when non-prompt launch fields change after 
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
 
-  // Edit manager switch -> fresh ID.
+  // Edit Manager choice -> fresh ID.
   await user.click(screen.getByText("Advanced"));
-  await user.click(screen.getByRole("switch", { name: /manager/i }));
+  const managerRole = within(screen.getByTestId("spawn-advanced-options")).getByTestId("spawn-manager-role");
+  const managerChoices = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
+  await user.click(managerChoices[1] as HTMLElement);
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(2));
 

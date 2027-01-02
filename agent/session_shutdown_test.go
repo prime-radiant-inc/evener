@@ -49,7 +49,7 @@ const closeParkBudget = 10 * time.Second
 //     (session_events.go's sendEvent, session_tools.go's chunk loop).
 //   - The daemon's authoritative consumer samples the session on its drain
 //     goroutine, and Session.mu is the one lock that contract lets it take
-//     (session_envelope_sampling.go).
+//     (status.go).
 //   - So anything that holds s.mu while WAITING on responseSideEffectsMu closes
 //     the loop: the sampler cannot get s.mu, the drain stops, the buffer stays
 //     full, and the emitter never releases responseSideEffectsMu. Close is the

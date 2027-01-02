@@ -77,7 +77,7 @@ func TestSessionToolsLiveBindingCannotBeDisplaced(t *testing.T) {
 	modelClient := llm.NewClient()
 	modelClient.Register(model)
 	dir := t.TempDir()
-	session, err := agent.NewSession(modelClient, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfig{StateDir: dir, Manager: true})
+	session, err := agent.NewSession(modelClient, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), agent.SessionConfig{StateDir: dir, Manager: true, ProjectManager: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +85,8 @@ func TestSessionToolsLiveBindingCannotBeDisplaced(t *testing.T) {
 	srv := NewServer(ServerConfig{HubToken: testServerHubToken})
 	setAppIdentity(t, srv, "local", session.ID())
 	srv.SetSessionTools(func() *agent.Session { return session })
+	var registry atomic.Pointer[runtimeHubClients]
+	srv.SetTestOnlySessionToolsPublished(registry.Store)
 	httpServer := httptest.NewServer(srv)
 	t.Cleanup(httpServer.Close)
 	binding := appwire.SessionBinding{Ref: "local:" + session.ID(), InstanceID: session.ID(), HubID: "hub-a", BindingID: "first"}
@@ -111,6 +113,12 @@ func TestSessionToolsLiveBindingCannotBeDisplaced(t *testing.T) {
 	second := dial(claimed, secondOwner)
 	if err := first.BindSessionTools(t.Context()); err != nil {
 		t.Fatalf("first bind: %v", err)
+	}
+	if registry.Load() == nil {
+		t.Fatal("first binding published no Manager registry")
+	}
+	if view, err := registry.Load().State(t.Context()); err != nil || !view.Manager || !view.ProjectManager {
+		t.Fatalf("bound Manager state = %+v, %v", view, err)
 	}
 	if err := second.BindSessionTools(t.Context()); err == nil {
 		t.Fatal("second client displaced a live binding")

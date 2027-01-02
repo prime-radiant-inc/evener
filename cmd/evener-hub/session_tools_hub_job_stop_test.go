@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
@@ -18,7 +19,12 @@ type qualifiedJobStopSource struct {
 	contexts     map[string]appwire.SessionActivityContext
 	jobs         map[string]appwire.JobActivityJob
 	delegates    map[string]string
+	rows         []appwire.SessionDelegate
 	lastOwnerRef string
+}
+
+func (s *qualifiedJobStopSource) ThreadDelegatesList(_ context.Context, params appwire.SessionActivityListParams) (appwire.SessionDelegatesResponse, error) {
+	return appwire.SessionDelegatesResponse{Context: s.contexts[params.Ref], Scope: params.Scope, Delegates: s.rows, Page: appwire.SessionActivityPage{Complete: true}}, nil
 }
 
 func (s *qualifiedJobStopSource) ThreadActivityRead(_ context.Context, params appwire.SessionActivityReadParams) (appwire.SessionActivitySummary, error) {
@@ -53,6 +59,65 @@ func (s *qualifiedJobStopSource) StopJob(_ context.Context, request appwire.Sess
 	job.Terminal = true
 	s.jobs[request.Job.JobID] = job
 	return appwire.SessionStopResponse{Job: &appwire.SessionJobStopResponse{JobID: job.JobID, Status: job.Status, Outcome: "cancelled_by_request"}}, nil
+}
+
+func TestProjectManagerChecksStopOwnerAndDelegate(t *testing.T) {
+	owner, _, _, caller := managerReadFixture(t)
+	managerProjectFixture(t, owner)
+	const ref = "local:shared"
+	source := &qualifiedJobStopSource{
+		scriptedAppSource: &scriptedAppSource{id: "local"},
+		contexts: map[string]appwire.SessionActivityContext{
+			ref: {Ref: ref, SessionID: "shared", RootRef: caller.Ref, DelegateID: "dlg_child", AncestryKnown: true},
+		},
+		jobs: map[string]appwire.JobActivityJob{
+			"job_a": {JobID: "job_a", OwnerRef: ref, OwnerSessionID: "shared", Type: "shell"},
+		},
+		delegates: map[string]string{"dlg_child": "running"},
+	}
+	owner.sources = appsource.NewRegistry()
+	owner.sources.Add(source)
+	job := appwire.SessionOperationRequest{Stop: &appwire.SessionStopRequest{Mode: "job", Job: &appwire.SessionJobStopParams{Ref: ref, JobID: "job_a"}}}
+	delegate := appwire.SessionOperationRequest{Stop: &appwire.SessionStopRequest{Mode: "owned_delegate", OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{Ref: ref, DelegateID: "dlg_child"}}}
+	single := appwire.SessionOperationRequest{Stop: &appwire.SessionStopRequest{Mode: "delegate", Delegate: &appwire.DelegateStopParams{Ref: ref, DelegateID: "dlg_child"}}}
+	for _, request := range []appwire.SessionOperationRequest{job, delegate, single} {
+		requireProjectRefusal(t, owner, request)
+	}
+	source.contexts[ref] = appwire.SessionActivityContext{Ref: ref, SessionID: "shared", RootRef: ref, AncestryKnown: true}
+	source.rows = []appwire.SessionDelegate{
+		{DelegateID: "dlg_child", RootRef: ref, OwnerRef: ref, ChildRef: "local:child"},
+		{DelegateID: "dlg_nested", ParentDelegateID: "dlg_child", RootRef: ref, OwnerRef: "local:child", ChildRef: "local:excluded"},
+	}
+	requireProjectRefusal(t, owner, delegate)
+	requireProjectRefusal(t, owner, single)
+	web := NewWebServer(testWebConfig(t, hubcore.WebConfig{}))
+	home := schema.EnvironmentInfo{WorkingDir: t.TempDir()}
+	web.injectMetasForTest([]schema.SessionMeta{
+		{ID: "manager", Manager: true, ProjectManager: true, EnvInfo: home},
+		{ID: "shared", EnvInfo: home},
+		{ID: "child", ParentSessionID: "shared", IsSubagent: true, EnvInfo: home},
+		{ID: "excluded", ParentSessionID: "child", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: t.TempDir()}},
+	})
+	owner.cfg, owner.navigation = web.cfg, web.navigation
+	requireProjectRefusal(t, owner, delegate)
+	if source.lastOwnerRef != "" || source.jobs["job_a"].Terminal || source.delegates["dlg_child"] != "running" {
+		t.Fatalf("excluded owner reached stop: %+v", source)
+	}
+	caller.ProjectManager = true
+	listed := managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Activity: &appwire.SessionActivityRequest{Ref: ref, Resource: appwire.SessionActivityResourceDelegates}}).Activity.Delegates.Delegates
+	if len(listed) != 1 || listed[0].ChildRef != "local:child" {
+		t.Errorf("scoped delegates = %+v", listed)
+	}
+	managerInvoke(t, owner, caller, job)
+	if source.lastOwnerRef != ref || !source.jobs["job_a"].Terminal {
+		t.Fatal("eligible job not stopped")
+	}
+	source.rows[1].ParentDelegateID = ""
+	source.rows[1].OwnerRef = ref
+	managerInvoke(t, owner, caller, delegate)
+	if source.delegates["dlg_child"] != "stopping" {
+		t.Fatal("eligible delegate not stopped")
+	}
 }
 
 func TestManagerStopOwnedDelegateResolvedOwnerRef(t *testing.T) {

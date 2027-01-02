@@ -1484,6 +1484,8 @@ public struct EvenerThread: Codable, Hashable, Sendable {
     /// session itself. It is not a runtime setting: nothing can turn it on or
     /// off after the session starts.
     public var manager: Bool
+    /// ProjectManager limits supervision to ordinary sessions in this project.
+    public var projectManager: Bool
     /// SessionSpawning is the session's start-time allowance to start
     /// independent child sessions, reported by the session itself. It is not a
     /// runtime setting: nothing can turn it on or off after the session starts.
@@ -1760,6 +1762,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         pendingAsk: PendingAskState? = nil,
         latestExecutionTurnId: String = "",
         manager: Bool = false,
+        projectManager: Bool = false,
         sessionSpawning: Bool = false,
         disableMemory: Bool = false,
         nonInteractive: Bool = false,
@@ -1829,6 +1832,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.pendingAsk = pendingAsk
         self.latestExecutionTurnId = latestExecutionTurnId
         self.manager = manager
+        self.projectManager = projectManager
         self.sessionSpawning = sessionSpawning
         self.disableMemory = disableMemory
         self.nonInteractive = nonInteractive
@@ -1900,6 +1904,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         case pendingAsk
         case latestExecutionTurnId
         case manager
+        case projectManager
         case sessionSpawning
         case disableMemory
         case nonInteractive
@@ -1976,6 +1981,7 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         self.pendingAsk = try container.decodeIfPresent(PendingAskState.self, forKey: .pendingAsk)
         self.latestExecutionTurnId = try container.decodeIfPresent(String.self, forKey: .latestExecutionTurnId) ?? ""
         self.manager = try container.decodeIfPresent(Bool.self, forKey: .manager) ?? false
+        self.projectManager = try container.decodeIfPresent(Bool.self, forKey: .projectManager) ?? false
         self.sessionSpawning = try container.decodeIfPresent(Bool.self, forKey: .sessionSpawning) ?? false
         self.disableMemory = try container.decodeIfPresent(Bool.self, forKey: .disableMemory) ?? false
         self.nonInteractive = try container.decodeIfPresent(Bool.self, forKey: .nonInteractive) ?? false
@@ -2053,6 +2059,9 @@ public struct EvenerThread: Codable, Hashable, Sendable {
         }
         if self.manager {
             try container.encode(self.manager, forKey: .manager)
+        }
+        if self.projectManager {
+            try container.encode(self.projectManager, forKey: .projectManager)
         }
         if self.sessionSpawning {
             try container.encode(self.sessionSpawning, forKey: .sessionSpawning)

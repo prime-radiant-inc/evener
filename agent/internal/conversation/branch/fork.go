@@ -424,6 +424,7 @@ func writeChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHeader t
 	// A fork or aside is a new ordinary session, not a resumed Manager or a
 	// spawning root.
 	childConfig.Manager = false
+	childConfig.ProjectManager = false
 	childConfig.SessionSpawning = false
 
 	childHeaderProfileID := parentHeader.ProfileID

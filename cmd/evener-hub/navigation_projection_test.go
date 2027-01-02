@@ -115,18 +115,21 @@ func TestNavigationProjectionCarriesManagerRole(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0).UTC()
 	metas := []schema.SessionMeta{
 		{ID: "live-manager", Name: "Live Manager", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
-		{ID: "resumed-manager", Name: "Resumed Manager", Manager: true, CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
+		{ID: "resumed-manager", Name: "Resumed Manager", Manager: true, ProjectManager: true, CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
 		{ID: "cleared-manager", Name: "Cleared Manager", Manager: true, CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
 		{ID: "ordinary", Name: "Ordinary", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
 		{ID: "fork", Name: "Fork", ParentSessionID: "cleared-manager", CreatedAt: now, UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/w"}},
 	}
 	live := []hubcore.LiveEntry{
-		{SessionID: "live-manager", Manager: true, Status: "idle", Entry: rendezvous.Entry{SessionID: "live-manager", StartedAt: now}},
+		{SessionID: "live-manager", Entry: rendezvous.Entry{SessionID: "live-manager", StartedAt: now}},
 		// Registered before its first probe: the rendezvous entry carries no
 		// answer yet, so the saved meta keeps the resumed Manager marked.
 		{SessionID: "resumed-manager", Status: "idle", Entry: rendezvous.Entry{SessionID: "resumed-manager", StartedAt: now}},
 		{SessionID: "ordinary", Status: "idle", Entry: rendezvous.Entry{SessionID: "ordinary", StartedAt: now}},
 	}
+	live[0] = hubcore.LiveEntryThreadFacts(live[0], hubcore.ProbeResultFromThread(appwire.Thread{
+		Status: appwire.ThreadStatus{Type: appwire.ThreadStatusIdle}, Evener: appwire.EvenerThread{Manager: true, ProjectManager: true},
+	}))
 	tree := hubcore.BuildTreeAt(metas, live, nil, now, map[string]identifier.Project{"/w": {ID: "project", CanonicalPath: "/w"}})
 	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
 		GenerationID: "generation",
@@ -141,12 +144,13 @@ func TestNavigationProjectionCarriesManagerRole(t *testing.T) {
 	for _, testCase := range []struct {
 		ref     string
 		manager bool
+		project bool
 	}{
-		{"local:live-manager", true},
-		{"local:resumed-manager", true},
-		{"local:cleared-manager", true},
-		{"local:ordinary", false},
-		{"local:fork", false},
+		{"local:live-manager", true, true},
+		{"local:resumed-manager", true, true},
+		{"local:cleared-manager", true, false},
+		{"local:ordinary", false, false},
+		{"local:fork", false, false},
 	} {
 		location, ok := projection.Location(testCase.ref)
 		if !ok || location.Session == nil {
@@ -154,6 +158,9 @@ func TestNavigationProjectionCarriesManagerRole(t *testing.T) {
 		}
 		if location.Session.Manager != testCase.manager {
 			t.Errorf("%s: manager = %t, want %t", testCase.ref, location.Session.Manager, testCase.manager)
+		}
+		if location.Session.ProjectManager != testCase.project {
+			t.Errorf("%s: project scope = %t, want %t", testCase.ref, location.Session.ProjectManager, testCase.project)
 		}
 		raw, err := json.Marshal(location.Session)
 		if err != nil {

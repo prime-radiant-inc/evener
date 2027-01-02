@@ -72,6 +72,16 @@ func handleScheduleArm(ctx context.Context, schedules *hubSchedules, caller appw
 	if err != nil {
 		return appwire.ScheduleResponse{}, err
 	}
+	if caller.ProjectManager {
+		if schedules.operations == nil {
+			return appwire.ScheduleResponse{}, appwire.Unavailable("session operations unavailable")
+		}
+		project, err := schedules.operations.managerProject(ctx, caller)
+		if err != nil {
+			return appwire.ScheduleResponse{}, err
+		}
+		ctx = schedule.WithProject(ctx, project)
+	}
 
 	switch req.Action {
 	case appwire.ScheduleActionList:

@@ -79,7 +79,17 @@ func (s *Service) ListWithWarnings(ctx context.Context) ([]JobView, []string, er
 	now := s.now()
 	views := make([]JobView, 0, len(defs))
 	for _, def := range defs {
-		views = append(views, s.buildView(def, st.Jobs[def.ID], now))
+		// An unreadable binding is not the same as a reset state file.
+		if roErr != nil && callerProject(ctx) != nil && def.Session == SessionSticky {
+			continue
+		}
+		js := st.Jobs[def.ID]
+		if s.loop.authorizeJob(ctx, def, js, false) == nil {
+			views = append(views, s.buildView(def, js, now))
+		}
+	}
+	if callerProject(ctx) != nil {
+		return views, nil, ctx.Err()
 	}
 	var warnings []string
 	for _, fe := range fileErrs {
@@ -95,12 +105,26 @@ func (s *Service) Get(ctx context.Context, id string) (JobView, error) { // retu
 	if err := validateIDCall(ctx, id); err != nil {
 		return JobView{}, err
 	}
+	st, roErr := s.loadState()
+	def, err := s.loadJob(ctx, id, st.Jobs[id], false)
+	if err != nil {
+		return JobView{}, err
+	}
+	if roErr != nil && callerProject(ctx) != nil && def.Session == SessionSticky {
+		return JobView{}, ErrNotFound
+	}
+	return s.buildView(def, st.Jobs[def.ID], s.now()), nil
+}
+
+func (s *Service) loadJob(ctx context.Context, id string, js *JobState, mutate bool) (Definition, error) {
 	def, err := LoadDefinition(s.jobPath(id))
 	if err != nil {
-		return JobView{}, notFoundOrErr(id, err)
+		if callerProject(ctx) != nil {
+			return Definition{}, ErrNotFound
+		}
+		return Definition{}, notFoundOrErr(id, err)
 	}
-	st, _ := s.loadState()
-	return s.buildView(def, st.Jobs[def.ID], s.now()), nil
+	return def, s.loop.authorizeJob(ctx, def, js, mutate)
 }
 
 // Create mints a new sch_ id, writes its definition, and starts fresh state.
@@ -122,6 +146,10 @@ func (s *Service) Create(ctx context.Context, in JobInput) (JobView, error) {
 	def, err := buildDefinition(id, in, enabled, cmp.Or(in.CreatedBy, "user"), now)
 	if err != nil {
 		return JobView{}, fmt.Errorf("%w: %w", ErrValidation, err)
+	}
+	def.Project = callerProject(ctx)
+	if err := s.loop.authorizeJob(ctx, def, nil, true); err != nil {
+		return JobView{}, err
 	}
 	if _, err := s.loadState(); err != nil {
 		return JobView{}, err
@@ -165,6 +193,7 @@ func (s *Service) Update(ctx context.Context, id string, in JobInput) error {
 			(def.Prompt != existing.Prompt || def.CWD != existing.CWD || def.Model != existing.Model || def.Effort != existing.Effort || def.Session != existing.Session) {
 			return Definition{}, fmt.Errorf("%w: cannot change prompt or launch settings on an unsandboxed job through the Manager; edit the job TOML file directly", ErrValidation)
 		}
+		def.Project = callerProject(ctx)
 		return def, nil
 	})
 }
@@ -191,16 +220,23 @@ func (s *Service) updateDefinition(ctx context.Context, id string, explicitEnabl
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	existing, err := LoadDefinition(s.jobPath(id))
+	st, roErr := s.loadState()
+	if roErr != nil && callerProject(ctx) != nil {
+		return roErr
+	}
+	existing, err := s.loadJob(ctx, id, st.Jobs[id], true)
 	if err != nil {
-		return notFoundOrErr(id, err)
+		return err
 	}
 	now := s.now().Truncate(time.Second)
 	def, err := build(existing)
 	if err != nil {
 		return err
 	}
-	if _, err := s.loadState(); err != nil {
+	if roErr != nil {
+		return roErr
+	}
+	if err := s.loop.authorizeJob(ctx, def, st.Jobs[id], true); err != nil {
 		return err
 	}
 	if err := writeDefinitionFile(s.jobPath(id), def); err != nil {
@@ -225,22 +261,9 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 		}
 		defer s.loop.releasePass()
 	}
-	s.writeMu.Lock()
-	if _, err := s.loadState(); err != nil {
-		s.writeMu.Unlock()
-		return err
-	}
-	var keepRuns int
-	if def, loadErr := LoadDefinition(s.jobPath(id)); loadErr == nil {
-		keepRuns = def.KeepRuns
-	}
-	err := os.Remove(s.jobPath(id))
-	s.writeMu.Unlock()
-	if errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("%w: %s", ErrNotFound, id)
-	}
+	keepRuns, err := s.removeDefinition(ctx, id)
 	if err != nil {
-		return notFoundOrErr(id, err)
+		return err
 	}
 	if s.loop != nil {
 		if err := s.loop.cancelLockedWithKeepRunsAndDrop(ctx, id, keepRuns, true); err != nil {
@@ -251,6 +274,27 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 	}
 	s.notifyChange()
 	return nil
+}
+
+func (s *Service) removeDefinition(ctx context.Context, id string) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	st, err := s.loadState()
+	if err != nil {
+		return 0, err
+	}
+	def, loadErr := s.loadJob(ctx, id, st.Jobs[id], true)
+	if callerProject(ctx) != nil {
+		if loadErr != nil {
+			return 0, loadErr
+		}
+		if js := st.Jobs[id]; js.hasTurnToCancel() {
+			if err := s.loop.cancelLockedWithKeepRuns(ctx, def, js); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return def.KeepRuns, notFoundOrErr(id, os.Remove(s.jobPath(id)))
 }
 
 func (s *Service) removeJobState(id string) {
@@ -270,17 +314,10 @@ func (s *Service) removeJobState(id string) {
 }
 
 func (s *Service) RunNow(ctx context.Context, id string) (Run, error) { // delegates a manual execution to Loop.RunNow
-	if err := validateIDCall(ctx, id); err != nil {
-		return Run{}, err
-	}
-	def, err := LoadDefinition(s.jobPath(id))
-	if err != nil {
-		return Run{}, notFoundOrErr(id, err)
-	}
 	if s.loop == nil {
 		return Run{}, errors.New("schedule loop is not configured")
 	}
-	return s.loop.RunNow(ctx, def)
+	return s.loop.RunNow(ctx, id)
 }
 
 func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run, error) { // returns a newest-first page of terminal run records for id
@@ -294,7 +331,20 @@ func (s *Service) Runs(ctx context.Context, id string, limit, offset int) ([]Run
 		limit = DefaultKeepRuns
 	}
 	st, roErr := s.loadState()
-	if js := st.Jobs[id]; js != nil {
+	js := st.Jobs[id]
+	if callerProject(ctx) != nil {
+		if roErr != nil {
+			return nil, ErrReadOnly
+		}
+		if js != nil {
+			// This snapshot belongs to Runs, which never returns notices.
+			js.Notices = nil
+		}
+		if _, err := s.loadJob(ctx, id, js, false); err != nil {
+			return nil, err
+		}
+	}
+	if js != nil {
 		if offset < len(js.Runs) {
 			end := offset + min(limit, len(js.Runs)-offset)
 			return append([]Run(nil), js.Runs[offset:end]...), nil

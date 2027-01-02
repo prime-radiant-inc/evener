@@ -48,6 +48,7 @@ func (s *Session) composeHubToolsLocked() {
 		EventKindNames:       availableEventKindNames(),
 		Policy:               s.hubToolPolicy(),
 		DelegationAllowance:  s.delegationAllowance,
+		ProjectManager:       s.cfg.ProjectManager,
 		PeerMessagingEnabled: s.peerMessagingEnabled(),
 		ApplyDelegateRoster: func(managerOnly map[string]bool, def *llm.ToolDefinition) {
 			s.mcp.SetManagerOnlyTools(managerOnly)

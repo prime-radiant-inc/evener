@@ -1,7 +1,6 @@
 package appsource
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -57,7 +56,8 @@ func TestSessionToolsRemotePrivateInputResponseLoss(t *testing.T) {
 		return scriptedReply{closeConn: true}
 	})
 	const mutationID = "manager-private-response-lost"
-	_, err := source.StartTurn(WithManagerInputCaller(context.Background(), "local:manager"), appwire.TurnStartParams{
+	caller := appwire.ManagerView{Ref: "local:manager", Manager: true, ProjectManager: true}
+	_, err := source.StartTurn(WithManagerInputCaller(t.Context(), caller), appwire.TurnStartParams{
 		Ref: testControllerRef, ExpectedInstanceID: "instance-1", ClientMutationID: mutationID,
 		Input: []appwire.InputItem{{Type: "text", Text: "send"}},
 	})
@@ -76,8 +76,8 @@ func TestSessionToolsRemotePrivateInputResponseLoss(t *testing.T) {
 	if err := json.Unmarshal(input.Params, &turn); err != nil {
 		t.Fatal(err)
 	}
-	if input.CallerRef != "local:manager" || input.Method != appwire.MethodTurnStart || turn.Ref != testRemoteRef || turn.ClientMutationID != mutationID || turn.ExpectedInstanceID != "instance-1" || len(turn.Input) != 1 || turn.Input[0].Text != "send" || turn.ManagerProof != nil {
-		t.Fatalf("private bridge request lost identity or input: caller=%q method=%q ref=%q mutation=%q instance=%q input=%+v proof=%+v", input.CallerRef, input.Method, turn.Ref, turn.ClientMutationID, turn.ExpectedInstanceID, turn.Input, turn.ManagerProof)
+	if input.CallerRef != caller.Ref || !input.ProjectManager || input.Method != appwire.MethodTurnStart || turn.Ref != testRemoteRef || turn.ClientMutationID != mutationID || turn.ExpectedInstanceID != "instance-1" || len(turn.Input) != 1 || turn.Input[0].Text != "send" || turn.ManagerProof != nil {
+		t.Fatalf("private bridge request lost identity or input: caller=%q project=%t method=%q ref=%q mutation=%q instance=%q input=%+v proof=%+v", input.CallerRef, input.ProjectManager, input.Method, turn.Ref, turn.ClientMutationID, turn.ExpectedInstanceID, turn.Input, turn.ManagerProof)
 	}
 	var wire appwire.WireError
 	if !errors.As(err, &wire) {

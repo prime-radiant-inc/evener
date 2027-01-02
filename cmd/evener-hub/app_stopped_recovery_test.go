@@ -65,6 +65,10 @@ func TestConfirmedStoppedSessionRepeatedShutdownWithoutProcess(t *testing.T) {
 					t.Fatalf("repeated stop rejected confirmed exit: %v", err)
 				}
 			}
+			ctx := context.WithValue(t.Context(), projectTargetsKey{}, func(target string) bool { return target == ref })
+			if err := shutdownThreadTolerateExited(ctx, cfg, nil, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
+				t.Fatalf("project shutdown rejected confirmed exit: %v", err)
+			}
 			if spawns != 0 || !reflect.DeepEqual(events, []string{"open", "kill", "wait", "close"}) {
 				t.Fatalf("repeated stop touched a process: spawns=%d events=%v", spawns, events)
 			}

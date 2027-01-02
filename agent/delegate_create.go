@@ -462,6 +462,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 	childConfig.MaxTurns = 500
 	// Owned delegates are ordinary sessions, including when this descriptor resumes.
 	childConfig.Manager = false
+	childConfig.ProjectManager = false
 	childConfig.SessionSpawning = false
 	childConfig.AgentName = agentName
 	childConfig.ReasoningEffort = reasoningEffort

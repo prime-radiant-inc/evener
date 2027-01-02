@@ -110,16 +110,17 @@ func TestAppThreadTreeEntries_CopiesManagerRole(t *testing.T) {
 		ID:        "manager-thread-1",
 		SessionID: "manager-session-1",
 		Evener: appwire.EvenerThread{
-			Ref:     "remote:manager-thread-1",
-			Manager: true,
+			Ref:            "remote:manager-thread-1",
+			Manager:        true,
+			ProjectManager: true,
 		},
 	}
-	meta, _, ok := appThreadTreeEntries(thread)
+	meta, live, ok := appThreadTreeEntries(thread)
 	if !ok {
 		t.Fatalf("appThreadTreeEntries returned ok=false for a thread with a valid ref")
 	}
-	if !meta.Manager {
-		t.Fatal("a remote Manager's saved row loses the role: the synthesized meta does not carry Evener.Manager")
+	if !meta.Manager || !meta.ProjectManager || !live.Manager || !live.ProjectManager {
+		t.Fatal("remote Manager lost its role in the saved or live projection")
 	}
 }
 

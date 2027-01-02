@@ -16,6 +16,7 @@ public struct LaunchDraft: Codable, Hashable, Sendable {
     public var accessMode: AccessMode?
     public var harness: String?
     public var manager: Bool?
+    public var projectManager: Bool? = nil
     public var enabledPlugins: [String]?
     public var catalog: [CatalogSelection]?
     var promptMentions: [InputMention]? = nil
@@ -106,6 +107,14 @@ public enum LaunchOutcome: Hashable, Sendable {
     case obsolete
 }
 
+/// What a new session may supervise when it starts as a Manager. The three
+/// choices are exclusive; Off is every fresh session's start.
+public enum ManagerChoice: Hashable, Sendable {
+    case off
+    case allProjects
+    case thisProject
+}
+
 /// The New session form for one hub: where a session runs, which agent runs
 /// it, the first message, and the start itself.
 ///
@@ -148,6 +157,19 @@ public final class LaunchStore {
     public var promptAttachmentAnchors: [ComposerAttachmentAnchor] { stagedAnchors ?? [] }
     public private(set) var harness = ""
     public private(set) var manager = false
+    public private(set) var projectManager = false
+    /// The Manager control's choice: Off, all projects reachable from this
+    /// hub, or only this project.
+    public var managerChoice: ManagerChoice {
+        guard manager else { return .off }
+        return projectManager ? .thisProject : .allProjects
+    }
+    /// Whether this launch can start a Manager. A known foreign harness
+    /// cannot start one, though the remembered Manager choice stays in the
+    /// draft for switching back to a native harness.
+    public var startsAsManager: Bool { manager && !knownForeignHarness }
+    /// Whether this launch will start a Manager scoped to its project.
+    public var startsAsProjectManager: Bool { projectManager && startsAsManager }
     public private(set) var enabledPlugins: [String]?
     public private(set) var selections: [CatalogSelection] = []
     private var harnessAnswer: (host: String, descriptors: [HarnessDescriptor])?
@@ -859,9 +881,14 @@ public final class LaunchStore {
         await loadModels(refresh: true)
     }
 
-    public func setManager(_ enabled: Bool) {
+    /// Chooses whether the session starts as a Manager and what it may
+    /// supervise. Each choice replaces the previous one.
+    public func setManagerChoice(_ choice: ManagerChoice) {
         guard editable else { return }
-        update { manager = enabled }
+        update {
+            manager = choice != .off
+            projectManager = choice == .thisProject
+        }
     }
 
     public func selectPlugins(_ names: [String]?) {
@@ -965,6 +992,7 @@ public final class LaunchStore {
             advancedDrafts = []
             harness = ""
             manager = false
+            projectManager = false
             enabledPlugins = nil
             if hostChanged { projects = [] }
             cwd = setup.cwd
@@ -1243,7 +1271,8 @@ public final class LaunchStore {
             model: acpHarness ? "" : model?.model ?? "",
             reasoningEffort: acpHarness ? "" : reasoningEffort,
             launchOverrides: acpHarness ? nil : launchOverrides,
-            manager: acpHarness ? false : manager
+            manager: startsAsManager,
+            projectManager: startsAsProjectManager
         )
         update {
             submitting = true
@@ -1435,6 +1464,7 @@ public final class LaunchStore {
             self.nextPromptMarker = nil
             self.harness = ""
             self.manager = false
+            self.projectManager = false
             self.enabledPlugins = nil
             self.advancedDrafts = []
             self.selections = []
@@ -1458,6 +1488,7 @@ public final class LaunchStore {
             model: model.map(LaunchModelChoice.init),
             reasoning: reasoning,
             accessMode: accessMode, harness: harness.isEmpty ? nil : harness, manager: manager ? true : nil,
+            projectManager: manager && projectManager ? true : nil,
             enabledPlugins: enabledPlugins, catalog: selections.isEmpty ? nil : selections,
             promptMentions: inlineSelections, promptAnchors: stagedAnchors, nextPromptMarker: nextPromptMarker,
             advanced: advancedDrafts.isEmpty ? nil : advancedDrafts
@@ -1593,6 +1624,7 @@ public final class LaunchStore {
                 accessMode = draft.accessMode
                 harness = draft.harness ?? ""
                 manager = draft.manager == true
+                projectManager = draft.manager == true && draft.projectManager == true
                 enabledPlugins = draft.enabledPlugins
                 advancedDrafts = draft.advanced ?? []
                 selections = draft.catalog ?? []

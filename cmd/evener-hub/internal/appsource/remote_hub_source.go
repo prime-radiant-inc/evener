@@ -293,12 +293,12 @@ type managerInputCallerKey struct{}
 
 // WithManagerInputCaller marks work admitted by the local Manager's bound hub
 // owner. Wire parameters cannot construct a Go context value.
-func WithManagerInputCaller(ctx context.Context, callerRef string) context.Context {
-	return context.WithValue(ctx, managerInputCallerKey{}, callerRef)
+func WithManagerInputCaller(ctx context.Context, caller appwire.ManagerView) context.Context {
+	return context.WithValue(ctx, managerInputCallerKey{}, caller)
 }
 
 func (s *RemoteHubSource) requestOn(ctx context.Context, client *appwire.Client, method string, params any, out any) error {
-	if caller, _ := ctx.Value(managerInputCallerKey{}).(string); caller != "" && (method == appwire.MethodTurnStart || method == appwire.MethodTurnQueue || method == appwire.MethodTurnSteer || method == appwire.MethodTurnDrainAsSteer || method == appwire.MethodTurnPromoteQueuedAsSteer || method == appwire.MethodEvenerSandboxEscalationResolve) {
+	if caller, _ := ctx.Value(managerInputCallerKey{}).(appwire.ManagerView); caller.Ref != "" && (method == appwire.MethodTurnStart || method == appwire.MethodTurnQueue || method == appwire.MethodTurnSteer || method == appwire.MethodTurnDrainAsSteer || method == appwire.MethodTurnPromoteQueuedAsSteer || method == appwire.MethodEvenerSandboxEscalationResolve) {
 		// The source translated the target ref first. The caller metadata came
 		// from the bound hub owner and must never reach the ordinary human RPC.
 		encoded, err := json.Marshal(params)
@@ -314,7 +314,7 @@ func (s *RemoteHubSource) requestOn(ctx context.Context, client *appwire.Client,
 		if err != nil {
 			return err
 		}
-		params = appwire.SessionToolsInput{CallerRef: caller, Method: method, Params: encoded}
+		params = appwire.SessionToolsInput{CallerRef: caller.Ref, ProjectManager: caller.ProjectManager, Method: method, Params: encoded}
 		method = appwire.MethodHubSessionToolsInput
 	}
 	return client.Request(ctx, method, params, out)

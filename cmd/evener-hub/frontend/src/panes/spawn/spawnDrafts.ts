@@ -108,6 +108,10 @@ interface DraftFields extends PromptCompositionFields {
    * start-time property (the daemon persists it; nothing turns it off), so it
    * belongs to the launch draft and is omitted from the wire when false. */
   manager: boolean;
+  /** Limit that Manager to ordinary sessions in its own Evener project. Only
+   * meaningful while manager is true; false is the default Global scope and
+   * is omitted from the wire. */
+  projectManager: boolean;
   advancedOverrides: LaunchConfigLayer;
   advancedValues: AdvancedValues;
   pluginSelection: PluginSelectionState;
@@ -336,6 +340,7 @@ function blankDraft(cwd: string) {
     accessMode: defaults.accessMode ?? "",
     source: "local",
     manager: false,
+    projectManager: false,
     advancedOverrides: {},
     advancedValues: {},
     pluginSelection: { mode: "default" },
@@ -388,6 +393,7 @@ function savedFields(fields: DraftFields): SavedSpawnFields {
     accessMode: fields.accessMode,
     source: fields.source,
     manager: fields.manager,
+    projectManager: fields.manager && fields.projectManager,
     advancedOverrides: fields.advancedOverrides,
     advancedValues: fields.advancedValues,
     pluginSelection: fields.pluginSelection,
@@ -433,6 +439,9 @@ export function startFormKey(cwd: string, form: StartForm, attachments: StartFor
       byName(overrides),
       byName(env ?? {}),
       form.pluginSelection,
+      // A legacy or Global form keeps its old digest; only the opt-in project
+      // scope adds a marker.
+      ...(form.manager && form.projectManager ? ["projectManager"] : []),
     ]),
   );
 }

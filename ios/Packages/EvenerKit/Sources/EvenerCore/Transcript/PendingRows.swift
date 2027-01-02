@@ -47,7 +47,7 @@ public struct PendingRow: Hashable, Sendable, Identifiable {
     public var origin: Origin
     /// The input's client mutation id, when the hub or this client names one.
     public var clientMutationId: String?
-    public var managerRef: String?
+    public var managerRef: String? { actor?.managerSessionRef }
     /// Whether this client sent it and still keeps its own copy.
     public var sentHere = false
     /// Whether it never left the phone because the hub could not read the
@@ -340,9 +340,10 @@ public struct PendingRows: Hashable, Sendable {
                     id: id,
                     state: leavingState ?? queueState,
                     text: text,
+                    actor: actor?.managerSessionRef == nil ? nil : actor,
                     attachmentCount: max(attachments, items.count), attachmentItems: items,
                     origin: .queue(index: index, entryId: entryId),
-                    clientMutationId: mutationId, managerRef: actor?.managerSessionRef
+                    clientMutationId: mutationId
                 ))
         }
         for input in inputs where !queuedInputs.contains(input.id) {
@@ -356,15 +357,15 @@ public struct PendingRows: Hashable, Sendable {
                 case .uncertain: .uncertain
                 }
             let id = "pending:\(input.id)"
-            let actor = content.actor(entry: input.promotedEntryId ?? "", mutation: input.id)
+            let actor = content.actor(entry: input.promotedEntryId ?? "", mutation: input.id) ?? input.promotedSender
             if input.delivery == .queued { queuedRows.insert(id) }
             rows.append(
                 PendingRow(
-                    id: id, state: state, text: input.text, actor: input.kind == .send ? actor : nil,
+                    id: id, state: state, text: input.text,
+                    actor: input.kind == .send || actor?.managerSessionRef != nil ? actor : nil,
                     attachmentCount: input.attachmentCount, attachmentItems: input.attachmentItems,
                     origin: .pending(clientMutationId: input.id),
                     clientMutationId: input.id,
-                    managerRef: actor == nil ? input.promotedManagerRef : actor?.managerSessionRef,
                     sentHere: localIds.contains(input.id),
                     awaitsHistory: input.delivery == .awaitingHistory))
         }

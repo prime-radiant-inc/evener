@@ -373,6 +373,65 @@ func coldReplacementTruncatedRead(t *testing.T) (*sessionOperations, string, app
 	return operations, ref, truncatedItemWithCursor(t, read)
 }
 
+func TestProjectManagerClearJournal(t *testing.T) {
+	owner, ref, item := coldReplacementTruncatedRead(t)
+	owner.server = appserver.NewServer(appserver.ServerConfig{})
+	owner.relays = newHubRelay(owner.server, owner.cfg, owner.sources)
+	source := managerProjectFixture(t, owner)
+	global := appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}
+	project := global
+	project.ProjectManager = true
+	fetch := appwire.SessionOperationRequest{Fetch: &appwire.SessionFetchRequest{Ref: ref, FetchCursor: item.FetchCursor}}
+	read := appwire.SessionOperationRequest{Read: &appwire.ThreadReadParams{Ref: ref}}
+	turns := appwire.SessionOperationRequest{Turns: &appwire.ThreadTurnsListParams{Ref: ref}}
+	requireRetainedJournal(t, owner, ref, item.FetchCursor, coldReplacementThreadID)
+	source.mu.Lock()
+	home := &source.inputs.Tree.Projects[0]
+	home.Current = append(home.Current, hubcore.TreeNode{ID: coldPreClearThreadID, Kind: "session"})
+	source.inputs.SessionProjects[coldPreClearThreadID] = source.inputs.SessionProjects["shared"]
+	source.revision++
+	source.mu.Unlock()
+	// A retained cursor and a fresh read can both resolve to a journal that
+	// the current project snapshot has yet to confirm.
+	managerInvoke(t, owner, global, fetch)
+	t.Run("cursor owner", func(t *testing.T) { requireProjectRefusal(t, owner, fetch) })
+	entry, ok := owner.cfg.Past.Find(coldReplacementThreadID)
+	if !ok {
+		t.Fatal("missing replacement")
+	}
+	recordClearedInto(t, entry.StateDir, coldPreClearThreadID, coldReplacementThreadID)
+	if _, err := owner.cfg.Past.Rebuild(); err != nil {
+		t.Fatal(err)
+	}
+	if got := managerInvoke(t, owner, global, read).Read.Thread.ID; got != coldReplacementThreadID {
+		t.Fatalf("workspace read selected journal %s", got)
+	}
+	managerInvoke(t, owner, global, turns)
+	t.Run("read owner", func(t *testing.T) { requireProjectRefusal(t, owner, read) })
+	t.Run("turn owner", func(t *testing.T) { requireProjectRefusal(t, owner, turns) })
+	source.mu.Lock()
+	home.Current[2] = hubcore.TreeNode{ID: coldReplacementThreadID, Ref: ref, Kind: "session"}
+	source.revision++
+	source.mu.Unlock()
+	t.Run("retired identity", func(t *testing.T) {
+		if owner.managerTargets(t.Context(), project)(ref) {
+			t.Fatal("replacement inherited the retired session's project")
+		}
+	})
+	source.mu.Lock()
+	delete(source.inputs.SessionProjects, coldPreClearThreadID)
+	source.inputs.SessionProjects[coldReplacementThreadID] = source.inputs.SessionProjects["shared"]
+	source.revision++
+	source.mu.Unlock()
+	allowed := owner.managerTargets(t.Context(), project)
+	if !allowed(ref) || !allowed("local:"+coldReplacementThreadID) {
+		t.Fatal("confirmed replacement was not available by both refs")
+	}
+	managerInvoke(t, owner, project, read)
+	managerInvoke(t, owner, project, turns)
+	managerInvoke(t, owner, project, fetch)
+}
+
 // fetchedThreadItem drains a truncated item's fetch pages and decodes the item
 // they reassemble.
 func fetchedThreadItem(t *testing.T, operations *sessionOperations, ref, fetchCursor string) appwire.ThreadItem {

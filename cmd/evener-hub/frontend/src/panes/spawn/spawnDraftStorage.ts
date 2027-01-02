@@ -61,6 +61,7 @@ export interface SavedSpawnFields {
   accessMode: string;
   source: string;
   manager: boolean;
+  projectManager: boolean;
   advancedOverrides: LaunchConfigLayer;
   advancedValues: AdvancedValues;
   pluginSelection: PluginSelectionState;

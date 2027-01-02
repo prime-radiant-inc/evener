@@ -41,6 +41,95 @@ func mustDeleteSession(t *testing.T, web *WebServer, id string) appwire.SessionD
 	return response
 }
 
+// Serial: the interrupted sweep replaces removeProjectSessionFile.
+func TestProjectManagerDeletesClearedConversation(t *testing.T) {
+	manager, root, replacement := projectDeleteCanonicalSessionIDs[0], projectDeleteCanonicalSessionIDs[1], projectDeleteCanonicalSessionIDs[2]
+	for _, tc := range []struct {
+		name, denied string
+		retry        bool
+		change       func(*schema.SessionMeta)
+	}{
+		{name: "twice cleared"},
+		{name: "retry after replacement removed", retry: true},
+		{name: "original Manager", denied: root, change: func(m *schema.SessionMeta) { m.Manager = true }},
+		{name: "retained Manager", denied: replacement, change: func(m *schema.SessionMeta) { m.Manager = true }},
+		{name: "foreign holder", denied: replacement, change: func(m *schema.SessionMeta) { m.EnvInfo.WorkingDir = t.TempDir() }},
+		{name: "unknown project", denied: replacement, change: func(m *schema.SessionMeta) { m.EnvInfo.WorkingDir = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ids := projectDeleteCanonicalSessionIDs
+			if tc.retry {
+				ids = ids[:3]
+			}
+			f := newProjectDeleteFixtureWithOptions(t, projectDeleteFixtureOptions{hubStateRoot: true, prepare: func(f *projectDeleteFixture) {
+				for i, id := range ids {
+					meta, err := schema.LoadSessionMeta(f.stateDir, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					meta.Manager, meta.ProjectManager = id == manager, id == manager
+					if i >= 2 {
+						meta.WorkspaceRef = localAppRef(root)
+					}
+					if id == tc.denied {
+						tc.change(&meta)
+					}
+					meta.CreatedAt = time.Unix(int64(i+1), 0)
+					if err := schema.SaveSessionMeta(f.stateDir, meta); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}}, ids...)
+			o := &sessionOperations{cfg: f.web.cfg, navigation: f.web.navigation}
+			caller := appwire.ManagerView{Ref: localAppRef(manager), Manager: true, ProjectManager: true}
+			ctx := context.WithValue(t.Context(), sessionBindingContextKey{}, appwire.SessionBinding{Ref: caller.Ref, BindingID: "authenticated-binding"})
+			request := appwire.SessionOperationRequest{Control: &appwire.SessionControlRequest{Action: "delete", Delete: &appwire.SessionDeleteParams{Ref: localAppRef(root)}}}
+			if tc.retry {
+				remove := removeProjectSessionFile
+				t.Cleanup(func() { removeProjectSessionFile = remove })
+				removeProjectSessionFile = func(path string) error {
+					if filepath.Base(path) == root+".meta.json" {
+						return os.ErrPermission
+					}
+					return remove(path)
+				}
+				first, err := o.Invoke(ctx, caller, request)
+				removeProjectSessionFile = remove
+				if err != nil || !slices.Equal(first.Control.Delete.Deleted, []string{replacement}) {
+					t.Fatalf("first delete = %+v, %v", first.Control, err)
+				}
+				if _, ok := o.cfg.DeletionStore.DeletingSession(root); !ok {
+					t.Fatal("no pending deletion")
+				}
+				marker := filepath.Join(schema.SessionsDir(f.stateDir), replacement+schema.SessionMetaTombstoneSuffix)
+				if err := os.Remove(marker); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := o.Invoke(ctx, caller, request); err == nil {
+					t.Fatal("resumed on missing metadata alone")
+				}
+				if err := schema.TombstoneSessionMeta(f.stateDir, replacement, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			allowed := o.managerTargets(ctx, caller)
+			if !allowed(localAppRef(root)) || allowed(localAppRef(replacement)) {
+				t.Fatal("expected only the workspace, not its retired holder, to be addressable")
+			}
+			resp, err := o.Invoke(ctx, caller, request)
+			denied := tc.denied != ""
+			if (err != nil) != denied || (!denied && len(resp.Control.Delete.Skipped) != 0) {
+				t.Fatalf("delete = %+v, %v", resp.Control, err)
+			}
+			for _, id := range ids[1:] {
+				if _, ok := f.past.Find(id); ok != denied {
+					t.Errorf("holder %s present=%t, want %t", id, ok, denied)
+				}
+			}
+		})
+	}
+}
+
 func TestSessionDeleteConfiguredStateGlobWithoutHTMLStore(t *testing.T) {
 	version := tokenauth.ClientVersion
 	t.Cleanup(func() { tokenauth.ClientVersion = version })

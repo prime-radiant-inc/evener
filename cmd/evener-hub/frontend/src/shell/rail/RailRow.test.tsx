@@ -1151,6 +1151,7 @@ describe("compact session status", () => {
 function detailedThread(
   ref: string,
   notes: { humanNote?: string; agentNote?: string; sharedNotes?: boolean } = {},
+  role: { manager?: boolean; projectManager?: boolean } = { manager: true },
 ): ThreadReadResponse {
   const read = activityDetailsThread(ref);
   return {
@@ -1163,7 +1164,7 @@ function detailedThread(
         humanNote: notes.humanNote ?? "ship the rail change\nthen the card",
         agentNote: notes.agentNote ?? "bold titles landed",
         goal: { objective: "Ship the session hover card", status: "active", iterations: 1 },
-        manager: true,
+        ...role,
         reasoningEffort: "high",
         reasoningEffortLevels: ["low", "high"],
         supportsReasoning: true,
@@ -1251,6 +1252,11 @@ function metadataReadParams(client: FakeClient): unknown[] {
 // space text node before it keeps the treeitem's accessible name from running
 // the title and the role together.
 describe("manager role rows", () => {
+  function managerRoleScope(panel: HTMLElement): string | null {
+    const value = within(panel).queryByTestId("session-details-manager");
+    return value?.querySelector("[data-scope]")?.getAttribute("data-scope") ?? null;
+  }
+
   function renderTreeRow(session: RailSession) {
     render(
       <Tree
@@ -1262,30 +1268,56 @@ describe("manager role rows", () => {
     );
   }
 
-  test("a Compact Manager row marks its role beside the title", () => {
+  test("a Compact Global Manager row marks its role and scope beside the title", () => {
     renderTreeRow(apiNode({ manager: true }));
     const badge = screen.getByTestId("rail-row-manager-badge");
     expect(badge.getAttribute("data-kind")).toBe("manager");
-    expect(badge.textContent).toBe("Manager");
-    expect(accessibleName(screen.getByRole("treeitem"))).toContain("Fix flaky test Manager");
+    expect(badge.getAttribute("data-scope")).toBe("global");
+    expect(badge.textContent?.trim()).toBeTruthy();
+    const name = accessibleName(screen.getByRole("treeitem"));
+    expect(name).toContain(accessibleName(screen.getByText("Fix flaky test")));
+    expect(name).toContain(badge.textContent ?? "");
   });
 
-  test("an ordinary session row shows no Manager badge", () => {
-    renderTreeRow(apiNode());
+  test("a Compact Project Manager row marks its scope beside the title", () => {
+    renderTreeRow(apiNode({ manager: true, project_manager: true }));
+    const badge = screen.getByTestId("rail-row-manager-badge");
+    expect(badge.getAttribute("data-kind")).toBe("manager");
+    expect(badge.getAttribute("data-scope")).toBe("project");
+  });
+
+  test("Global and Project Manager badges render distinct visible scope labels", () => {
+    renderTreeRow(apiNode({ manager: true }));
+    const globalLabel = screen.getByTestId("rail-row-manager-badge").textContent;
+    cleanup();
+    renderTreeRow(apiNode({ manager: true, project_manager: true }));
+    const projectLabel = screen.getByTestId("rail-row-manager-badge").textContent;
+    expect(globalLabel).not.toBe(projectLabel);
+  });
+
+  test.each([
+    ["an ordinary session", {}],
+    ["a lone ProjectManager modifier", { manager: false, project_manager: true }],
+  ])("%s shows no Manager badge", (_name, overrides) => {
+    renderTreeRow(apiNode(overrides));
     expect(screen.queryByTestId("rail-row-manager-badge")).toBeNull();
   });
 
-  test("a flat Manager row marks its role beside the title", () => {
+  test("a flat Project Manager row marks its role and scope beside the title", () => {
     render(
       <RailFlatContext.Provider value={true}>
-        <RailRow node={sessionRailNode(apiNode({ manager: true }))} info={info()} actions={actions()} />
+        <RailRow
+          node={sessionRailNode(apiNode({ manager: true, project_manager: true }))}
+          info={info()}
+          actions={actions()}
+        />
       </RailFlatContext.Provider>,
     );
     const badge = screen.getByTestId("rail-row-manager-badge");
-    expect(badge.textContent).toBe("Manager");
+    expect(badge.getAttribute("data-scope")).toBe("project");
   });
 
-  test("a Manager row in a Live band marks its role beside the title", () => {
+  test("a Global Manager row in a Live band marks its role and scope beside the title", () => {
     render(
       <RailRow
         node={sessionRailNode(apiNode({ manager: true }), {
@@ -1296,10 +1328,10 @@ describe("manager role rows", () => {
         actions={actions()}
       />,
     );
-    expect(screen.getByTestId("rail-row-manager-badge").textContent).toBe("Manager");
+    expect(screen.getByTestId("rail-row-manager-badge").getAttribute("data-scope")).toBe("global");
   });
 
-  test("a rail Manager role reaches the card without waiting for a metadata read", () => {
+  test("a rail Global Manager role reaches the card with its scope without waiting for a metadata read", () => {
     const client = new FakeClient();
     connectionStore.setState({ state: "ready", client });
     renderRow({ manager: true });
@@ -1307,10 +1339,32 @@ describe("manager role rows", () => {
     const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
+    expect(managerRoleScope(panel)).toBe("global");
     // No metadata read has resolved, so the row above came from the rail
     // summary rather than the hydrated thread.
     expect(outlineSessionForTests("local:a")).toBeUndefined();
     expect(threadsStore.getState().threads.has("local:a")).toBe(false);
+  });
+
+  test("a rail Project Manager role reaches the card with its scope", () => {
+    const client = new FakeClient();
+    connectionStore.setState({ state: "ready", client });
+    renderRow({ manager: true, project_manager: true });
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    expect(managerRoleScope(panel)).toBe("project");
+  });
+
+  test("a hydrated Project Manager scope reaches the card when the rail row has no role", async () => {
+    const client = new FakeClient();
+    client.on("evener/thread/metadata/read", ({ ref: readRef }) =>
+      detailedThread(readRef, { agentNote: "" }, { manager: true, projectManager: true }),
+    );
+    connectionStore.setState({ state: "ready", client });
+    renderRow();
+
+    const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
+    await waitFor(() => expect(managerRoleScope(panel)).toBe("project"));
   });
 
   test("a short viewport still states the Manager role", () => {
@@ -1320,6 +1374,7 @@ describe("manager role rows", () => {
       const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
       const sessionRegion = within(panel).getByRole("region", { name: "Session" });
       expect(within(sessionRegion).getByTestId("session-details-manager").closest("dd")).toBeTruthy();
+      expect(managerRoleScope(panel)).toBe("global");
     } finally {
       restoreViewport();
     }

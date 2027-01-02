@@ -255,6 +255,7 @@ func bindServerCallbacks(ctx context.Context, srv serveServer, deps serveDeps, l
 		clearCfg := sessionCfg
 		// A resumed daemon has no Manager launch flag; the session owns it.
 		clearCfg.Manager = oldMeta.Manager
+		clearCfg.ProjectManager = oldMeta.ProjectManager
 		// The replacement keeps the current session's persisted start-time
 		// spawning allowance rather than re-reading the launch flag.
 		clearCfg.SessionSpawning = oldMeta.Config.SessionSpawning

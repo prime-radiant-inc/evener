@@ -19,6 +19,43 @@ import (
 	"primeradiant.com/evener/rendezvous"
 )
 
+func TestProjectManagerForceStopChecksOwnedSessions(t *testing.T) {
+	stateDir, runDir := t.TempDir(), t.TempDir()
+	parent := buildRPCParentSession(t, stateDir)
+	child := buildUpgradeDelegate(t, stateDir, parent)
+	writeRendezvous(t, runDir, rendezvous.Entry{PID: 4242, SessionID: parent, ThreadID: parent, StateDir: stateDir})
+	var events []string
+	owner, _, _, caller := managerReadFixture(t)
+	owner.cfg.RunDir, owner.cfg.StateDir = runDir, stateDir
+	owner.cfg.ResumeLocks = hubcore.NewResumeLocks()
+	owner.cfg.DaemonProcesses = forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+		return &forceStopProcess{events: &events}, nil
+	})
+	caller.ProjectManager = true
+	request := appwire.SessionOperationRequest{Stop: &appwire.SessionStopRequest{Mode: "force_stop", ForceStop: &appwire.ThreadForceStopParams{Ref: localAppRef(parent)}}}
+	home := schema.EnvironmentInfo{WorkingDir: t.TempDir()}
+	setChildProject := func(project schema.EnvironmentInfo) {
+		web := NewWebServer(testWebConfig(t, hubcore.WebConfig{}))
+		web.injectMetasForTest([]schema.SessionMeta{
+			{ID: "manager", Manager: true, ProjectManager: true, EnvInfo: home},
+			{ID: parent, EnvInfo: home},
+			{ID: child, ParentSessionID: parent, IsSubagent: true, EnvInfo: project},
+		})
+		owner.navigation = web.navigation
+	}
+	setChildProject(schema.EnvironmentInfo{WorkingDir: t.TempDir()})
+	_, err := owner.Invoke(t.Context(), caller, request)
+	if state := owner.cfg.ResumeLocks.RecoveryState(child); slices.Contains(events, "kill") || state.Epoch != 0 {
+		t.Fatalf("cross-project force stop: events=%v child=%+v err=%v", events, state, err)
+	}
+	assertWireCode(t, err, appwire.CodeInvalidRequest)
+	setChildProject(home)
+	managerInvoke(t, owner, caller, request)
+	if !slices.Contains(events, "kill") {
+		t.Fatalf("in-project stop did not reach daemon: %v", events)
+	}
+}
+
 func TestForceStopInvalidatesQueuedOwnedChild(t *testing.T) {
 	stateDir, runDir := t.TempDir(), t.TempDir()
 	parent := buildRPCParentSession(t, stateDir)

@@ -16,6 +16,8 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/internal/schedule"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -468,7 +470,7 @@ func TestScheduleRunNowDoesNotSubscribeCallerConnection(t *testing.T) {
 		if err != nil || st.Jobs[jobID] == nil || st.Jobs[jobID].ActiveRun != nil {
 			return false
 		}
-		target, err := f.web.schedules.adapter.ReadTarget(waitCtx, resp1.Run.Ref)
+		target, err := f.web.schedules.adapter.ReadTarget(waitCtx, resp1.Run.Ref, false)
 		return err == nil && target.Exists && !target.Busy
 	})
 	cancel()
@@ -529,6 +531,204 @@ func TestScheduleRPCRefusesBridgeOrigin(t *testing.T) {
 	listed, _, err := f.service.ListWithWarnings(ctx)
 	if err != nil || len(listed) != 1 || !listed[0].Definition.Enabled {
 		t.Fatalf("job mutated by bridge calls: listed=%+v err=%v", listed, err)
+	}
+}
+
+func TestScheduleProjectManagerUsesCurrentProjectOnSharedService(t *testing.T) {
+	f := newScheduleRPCWebFixture(t, nil)
+	owner := f.web.schedules.operations
+	source := managerProjectFixture(t, owner)
+	project := resolvedProject(t, f.workDir)
+	source.mu.Lock()
+	source.inputs.Tree.Projects[0].Key = project.ID
+	source.inputs.SessionProjects["manager"] = project
+	source.inputs.SessionProjects["shared"] = project
+	source.revision++
+	source.mu.Unlock()
+	caller := appwire.ManagerView{Ref: "local:manager", Manager: true, ProjectManager: true}
+	invoke := func(req appwire.ScheduleRequest) *appwire.ScheduleResponse {
+		t.Helper()
+		return managerInvoke(t, owner, caller, appwire.SessionOperationRequest{Schedule: &req}).Schedule
+	}
+	archived, err := f.service.Create(t.Context(), schedule.JobInput{
+		Name: "Archive", Cron: "0 9 * * *", Timezone: "UTC", Session: "remote:shared", Prompt: "review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := f.service.Create(t.Context(), schedule.JobInput{
+		Name: "Manager", Cron: "0 9 * * *", Timezone: "UTC", Session: caller.Ref, Prompt: "review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := appwire.ScheduleRequest{Action: appwire.ScheduleActionList}
+	if jobs := invoke(list).List.Jobs; len(jobs) != 1 || jobs[0].ID != archived.Definition.ID {
+		t.Errorf("project schedule list = %+v", jobs)
+	}
+	get := appwire.ScheduleRequest{Action: appwire.ScheduleActionGet, ID: manager.Definition.ID}
+	if _, err := owner.Invoke(t.Context(), caller, appwire.SessionOperationRequest{Schedule: &get}); err == nil {
+		t.Error("scoped get exposed a Manager target")
+	}
+	global := caller
+	global.ProjectManager = false
+	if got := managerInvoke(t, owner, global, appwire.SessionOperationRequest{Schedule: &get}); got.Schedule.Job.ID != get.ID {
+		t.Fatalf("global get = %+v", got.Schedule)
+	}
+	job := invoke(appwire.ScheduleRequest{Action: appwire.ScheduleActionCreate, Job: &appwire.ScheduleJobInput{
+		Name: "Launch", Cron: "0 9 * * *", Timezone: "UTC", Session: schedule.SessionFresh,
+		Model: "openai/gpt-5.2", CWD: f.workDir, Prompt: "launch",
+	}}).Job
+	run := invoke(appwire.ScheduleRequest{Action: appwire.ScheduleActionRunNow, ID: job.ID}).Run
+	if !run.Manual || run.TurnID == "" || run.Ref == "" {
+		t.Fatalf("manual launch = %+v", run)
+	}
+	source.mu.Lock()
+	source.inputs.Tree.Projects[0].Repository = ""
+	source.revision++
+	source.mu.Unlock()
+	if jobs := invoke(list).List.Jobs; len(jobs) != 0 {
+		t.Errorf("regrouped Manager still sees jobs = %+v", jobs)
+	}
+	var operator appwire.ScheduleListResponse
+	if err := f.client.Request(t.Context(), appwire.MethodEvenerHubScheduleList, appwire.EmptyParams{}, &operator); err != nil || len(operator.Jobs) != 3 {
+		t.Fatalf("operator list = %+v, %v", operator, err)
+	}
+}
+
+func TestScheduleProjectManagerAuthorizesActualLaunchDirectory(t *testing.T) {
+	root := t.TempDir()
+	trimmed := filepath.Join(root, "work")
+	spaced := trimmed + " "
+	alias := filepath.Join(root, "alias")
+	spacedAlias := filepath.Join(root, "spaced-alias")
+	for _, dir := range []string{trimmed, spaced} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(trimmed, alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(spaced, spacedAlias); err != nil {
+		t.Fatal(err)
+	}
+	trimmedProject := resolvedProject(t, trimmed)
+	spacedProject := resolvedProject(t, spaced)
+	if trimmedProject.ID == spacedProject.ID {
+		t.Fatalf("distinct directories share project identity %q", trimmedProject.ID)
+	}
+
+	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name          string
+		session       string
+		cwd           string
+		project       identifier.Project
+		wantLaunchDir string
+		wantStatus    string
+		wantReason    string
+	}{
+		{
+			name: "fresh wrong project is blocked", session: schedule.SessionFresh, cwd: spaced, project: spacedProject,
+			wantStatus: schedule.StatusSkipped, wantReason: schedule.ReasonProjectMismatch,
+		},
+		{
+			name: "first sticky wrong project is blocked", session: schedule.SessionSticky, cwd: spaced, project: spacedProject,
+			wantStatus: schedule.StatusSkipped, wantReason: schedule.ReasonProjectMismatch,
+		},
+		{
+			name: "fresh launch authorizes trimmed directory", session: schedule.SessionFresh, cwd: spaced, project: trimmedProject,
+			wantLaunchDir: trimmedProject.CanonicalPath, wantStatus: schedule.StatusRunning,
+		},
+		{
+			name: "first sticky launch authorizes trimmed directory", session: schedule.SessionSticky, cwd: spaced, project: trimmedProject,
+			wantLaunchDir: trimmedProject.CanonicalPath, wantStatus: schedule.StatusRunning,
+		},
+		{
+			name: "symlink alias launches in target project", session: schedule.SessionFresh, cwd: alias, project: trimmedProject,
+			wantLaunchDir: trimmedProject.CanonicalPath, wantStatus: schedule.StatusRunning,
+		},
+		{
+			name: "symlink to whitespace-suffixed directory", session: schedule.SessionFresh, cwd: spacedAlias, project: spacedProject,
+			wantLaunchDir: spacedProject.CanonicalPath, wantStatus: schedule.StatusRunning,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := newScheduleIntegrationFixture(t, nil, t0)
+			owner := f.web.schedules.operations
+			owner.navigation = projectsNavigation(t, map[string]string{spaced: "", trimmed: ""})
+			const id = "launch-dir"
+			jobPath := filepath.Join(f.schedDir(), id+".toml")
+			f.writeJob(t, id, fmt.Sprintf(`name = "Launch Directory"
+enabled = true
+cron = "* * * * *"
+timezone = "UTC"
+session = %q
+model = "openai/gpt-5.2"
+cwd = %q
+prompt = "PROJECT-BOUND-PROMPT"
+grace = "1h"
+max_run = "45m"
+created_at = %q
+created_by = "user"
+
+[project]
+Directory = %q
+Host = %q
+`, tc.session, tc.cwd, t0.Add(-time.Minute).Format(time.RFC3339), tc.project.ID, appwire.LocalSourceID))
+			old := t0.Add(-time.Minute)
+			if err := os.Chtimes(jobPath, old, old); err != nil {
+				t.Fatal(err)
+			}
+			wantProject := appwire.SessionCallerScope{Directory: tc.project.ID, Host: appwire.LocalSourceID}
+			if view, err := f.service.Get(t.Context(), id); err != nil || view.Definition.Project == nil || *view.Definition.Project != wantProject {
+				t.Fatalf("loaded project = %+v, %v; want %+v", view.Definition.Project, err, wantProject)
+			}
+			if err := f.web.schedules.loop.Tick(t.Context()); err != nil {
+				t.Fatalf("Tick: %v", err)
+			}
+			st, err := f.web.schedules.store.Load()
+			if err != nil {
+				t.Fatalf("store.Load: %v", err)
+			}
+			js := st.Jobs[id]
+			requests := f.spawner.recordedRequests()
+			if tc.wantStatus == schedule.StatusSkipped {
+				if len(requests) != 0 {
+					t.Fatalf("spawned %d sessions, want none", len(requests))
+				}
+				if js == nil || js.Pending != nil || js.ActiveRun != nil || len(js.Runs) != 1 || js.Runs[0].Status != tc.wantStatus || js.Runs[0].Reason != tc.wantReason {
+					t.Fatalf("state = %+v, want one %s/%s run and no active or pending attempt", js, tc.wantStatus, tc.wantReason)
+				}
+				return
+			}
+			if len(requests) != 1 || requests[0].WorkingDir != tc.wantLaunchDir || requests[0].Project.ID != tc.project.ID {
+				t.Fatalf("spawn = %+v, want one launch in %s (%s)", requests, tc.wantLaunchDir, tc.project.ID)
+			}
+			if js == nil || js.ActiveRun == nil || js.ActiveRun.Status != tc.wantStatus {
+				t.Fatalf("state = %+v, want active %s run", js, tc.wantStatus)
+			}
+		})
+	}
+}
+
+func TestScheduleTargetProjectDistinguishesDeletionFromMissingEvidence(t *testing.T) {
+	cfg, id := confirmedStoppedDeletionFixture(t)
+	owner := &sessionOperations{cfg: cfg}
+	managerProjectFixture(t, owner)
+	adapter := newHubScheduleAdapter(cfg, nil, nil, owner, nil)
+	ref := localAppRef(id)
+	if _, _, err := adapter.TargetProject(t.Context(), ref, ""); err == nil || errors.Is(err, schedule.ErrTargetMissing) {
+		t.Fatalf("unconfirmed target = %v", err)
+	}
+	markStoppedTargetDeleted(t, cfg, id, hubcore.DeletionStateDeleted)
+	if _, _, err := adapter.TargetProject(t.Context(), ref, ""); !errors.Is(err, schedule.ErrTargetMissing) {
+		t.Fatalf("deleted sticky target = %v", err)
+	}
+	if target, err := adapter.ReadTarget(t.Context(), ref, true); err != nil || target.Exists {
+		t.Fatalf("deleted target read = %+v, %v", target, err)
 	}
 }
 

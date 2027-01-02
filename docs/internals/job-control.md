@@ -786,7 +786,7 @@ Its nonempty result can replace the earlier answer. Scan again for
 work that turn started. A native delegate can likewise replace a
 report during its drain. A turn without a new report normally keeps
 the existing one. At drain entry after a final answer, Evener
-[discards queued watch frames](../../agent/session_jobtree_drain_terminal.go)
+[discards queued watch frames](../../agent/session_jobtree_drain.go)
 with a warning. It keeps unseen completions. A durable watch send
 can still reach a later turn.
 
@@ -852,7 +852,7 @@ can wake, and an active one can see the reminder at its next
 request. A stable delegate without a lease defers the reminder to
 durable attention. Retries keep its identity. Restart loses the
 timer and ends lost jobs as `runtime_lost`. It can still recover
-that pending attention. A live job blocks [idle retirement](../../agent/session_retirement_evidence.go)
+that pending attention. A live job blocks [idle retirement](../../agent/session_retirement.go)
 even after the last reminder.
 
 Use [fake-clock tests](../../agent/job_notify_consume_test.go)
@@ -1533,7 +1533,7 @@ A running shell can return this [status](../../agent/session_tools_job_status_st
   the latest settled run. A [quiet finish](../subagent-management/11-delegate-resource-model.md#one-exact-finalizer)
   can leave the parent with no new report.
 
-[Repeated reads](../../agent/wait_shaped.go) of a running target
+[Repeated reads](../../agent/session_tool_registry.go) of a running target
 can fail with `evener did not execute this call:`. Evener compares
 status and phase. For a delegate it also compares the attention flag
 and activity report count. Elapsed time makes no difference. A

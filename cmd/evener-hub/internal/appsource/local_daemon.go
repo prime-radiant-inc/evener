@@ -85,7 +85,8 @@ type LocalDaemonEntry struct {
 	// Manager property as its daemon projects it. threadFromEntry carries it
 	// into EvenerThread.Manager so hub views read the session's own property,
 	// never a hub-side record.
-	Manager bool
+	Manager        bool
+	ProjectManager bool
 	// PendingEscalation marks a native or ACP approval. It also blocks Clear
 	// when the source must project capabilities without a probe.
 	PendingEscalation bool
@@ -2132,6 +2133,7 @@ func (s *LocalDaemonSource) threadFromEntryAt(item LocalDaemonEntry, builtAt tim
 			ProbeState:          item.ProbeState,
 			Crashed:             item.Crashed,
 			Manager:             item.Manager,
+			ProjectManager:      item.ProjectManager,
 			Capabilities:        listRowCapabilities(item, status),
 			AskPending:          item.PendingAsk,
 			AwaitingAnswer:      item.AwaitingAnswer,

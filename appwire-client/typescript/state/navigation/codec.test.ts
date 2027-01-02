@@ -119,6 +119,7 @@ test("codec accepts the offline source marker on a session row", () => {
 test.each([
   ["awaiting_answer", true, true],
   ["manager", true, true],
+  ["project_manager", true, true],
 ] as const)("codec keeps a session row's %s flag", (field, value, expected) => {
   const rows = materializeSnapshot(key, decodedSnapshot(key, snapshotWithSessionField(field, value))).sessions as Array<
     Record<string, unknown>
@@ -132,8 +133,18 @@ test.each([
   ["approval_pending", "private-body-value"],
   ["awaiting_answer", "private-body-value"],
   ["manager", "private-body-value"],
+  ["project_manager", "private-body-value"],
 ] as const)("codec refuses a non-boolean %s flag on a session row", (field, value) => {
   expectContentFreeRejection(key, snapshotWithSessionField(field, value));
+});
+
+test("codec keeps the Manager scope beside the Manager flag on a session row", () => {
+  const snapshot = liveSnapshot();
+  const first = snapshot.entities[0];
+  if (!first) throw new Error("missing entity");
+  first.value = { ...(first.value as object), manager: true, project_manager: true };
+  const rows = materializeSnapshot(key, decodedSnapshot(key, snapshot)).sessions as Array<Record<string, unknown>>;
+  expect(rows[0]).toMatchObject({ manager: true, project_manager: true });
 });
 
 // The hub's wake facts ride the shared waiting classification: a session row

@@ -36,9 +36,11 @@ struct ComposerBar: View {
                     Spacer()
                     Button("Try again") { scope.retrySavedWork() }
                 }
+                .padding(.horizontal, Metrics.pageMargin)
                 .padding(.bottom, 6)
             } else {
                 ComposerNotice(scope: scope, problem: problem ?? (scope.composer.draftSaveFailed ? .draftNotSaved : nil))
+                    .padding(.horizontal, Metrics.pageMargin)
             }
             ComposerCapsule(stacksField: isComposing) {
                 AddMenu(count: scope.composer.draft.attachments.count, acceptsFiles: scope.thread.model?.capabilities.fileInput == true,

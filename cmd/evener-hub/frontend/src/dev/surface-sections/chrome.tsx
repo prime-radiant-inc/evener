@@ -55,6 +55,7 @@ const model = hydrateThread({ thread: chromeThread }, ref, Date.now());
 const managerFixtures = [
   { name: "ordinary", projection: { manager: false } },
   { name: "manager", projection: { manager: true } },
+  { name: "project-manager", projection: { manager: true, projectManager: true } },
   { name: "existing", projection: {} },
 ].map(({ name, projection }) => ({
   name,

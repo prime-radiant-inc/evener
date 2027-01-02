@@ -1074,30 +1074,6 @@ func TestSession_LoopDetection_SteersWithoutEscalatingEffort(t *testing.T) {
 	}
 }
 
-func TestLooksLikeQuestion(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		text     string
-		expected bool
-	}{
-		{"What file should I edit?", true},
-		{"Done.", false},
-		{"Please provide the API key:", true},
-		{"Which approach do you prefer?\n", true},
-		{"I need more information.", false},
-		{"", false},
-		{"Result: success", false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.text, func(t *testing.T) {
-			got := looksLikeQuestion(tc.text)
-			if got != tc.expected {
-				t.Errorf("looksLikeQuestion(%q) = %v, want %v", tc.text, got, tc.expected)
-			}
-		})
-	}
-}
-
 func TestSession_Meta_PopulatesOriginalPrompt(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

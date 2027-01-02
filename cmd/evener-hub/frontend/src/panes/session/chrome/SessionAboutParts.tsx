@@ -443,6 +443,19 @@ export function SessionUsageGroup({
   );
 }
 
+export type SessionManagerScope = "global" | "project";
+
+/** The scope of a session's Manager role, or null when it has none. A lone
+ * project modifier is not a role. */
+export function sessionManagerScope(manager?: boolean, projectManager?: boolean): SessionManagerScope | null {
+  if (manager !== true) return null;
+  return projectManager === true ? "project" : "global";
+}
+
+export function sessionManagerLabel(scope: SessionManagerScope): string {
+  return scope === "project" ? "Project Manager" : "Global Manager";
+}
+
 /** A property row whose value wears About's shared value recipe; a copy action
  * sits beside a wrapping value so the whole fact stays readable. */
 export function sessionDetailRow(

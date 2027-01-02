@@ -3885,19 +3885,50 @@ test("a method with no reducer case is transcript-shaped", () => {
   expect(notificationTouchesTranscript("evener/not/yet/known")).toBe(true);
 });
 
-test.each([true, false, undefined])("Manager start flag %s preserves the selected public identity", (manager) => {
+test.each([
+  {
+    name: "an ordinary session",
+    evener: {},
+    expected: { manager: false, projectManager: false },
+  },
+  {
+    name: "a default Global Manager",
+    evener: { manager: true },
+    expected: { manager: true, projectManager: false },
+  },
+  {
+    name: "a Project Manager",
+    evener: { manager: true, projectManager: true },
+    expected: { manager: true, projectManager: true },
+  },
+  {
+    name: "explicit ordinary role flags",
+    evener: { manager: false, projectManager: false },
+    expected: { manager: false, projectManager: false },
+  },
+  {
+    name: "a lone ProjectManager modifier",
+    evener: { projectManager: true },
+    expected: { manager: false, projectManager: false },
+  },
+  {
+    name: "a lone ProjectManager modifier beside an ordinary Manager flag",
+    evener: { manager: false, projectManager: true },
+    expected: { manager: false, projectManager: false },
+  },
+])("$name preserves the selected public identity and Manager role", ({ evener, expected }) => {
   const thread = testThread({
-    evener: { ref: "remote:canonical", instanceId: "instance", manager },
+    evener: { ref: "remote:canonical", instanceId: "instance", ...evener },
   });
   const model = hydrateThread({ thread }, "remote:historical", 1000);
   expect(model).toMatchObject({
     ref: "remote:historical",
     threadId: thread.id,
     instanceId: "instance",
-    manager: manager === true,
+    ...expected,
   });
   const refreshed = applyReadModel(model, hydrateThread({ thread }, model.ref, 2000));
-  expect(refreshed).toMatchObject({ ref: model.ref, instanceId: "instance", manager: manager === true });
+  expect(refreshed).toMatchObject({ ref: model.ref, instanceId: "instance", ...expected });
 });
 
 test("Epochless resync leaves replacement decisions to authoritative history identity", () => {
@@ -3936,16 +3967,52 @@ test("Epochless resync leaves replacement decisions to authoritative history ide
   expect(invalidated.history?.invalidatedAtGeneration).toBeDefined();
 });
 
-test("Manager reads follow the session start flag across Clear and new session identities", () => {
-  const before = testHydrate({ evener: { manager: true } });
-  const cleared = applyReadModel(before, testHydrate({ id: "replacement", evener: { manager: true } }));
-  expect(cleared).toMatchObject({ ref: before.ref, threadId: "replacement", manager: true });
+test("Manager role and scope follow fresh snapshots across Clear and new session identities", () => {
+  const before = testHydrate({ evener: { manager: true, projectManager: true } });
+  const cleared = applyReadModel(
+    before,
+    testHydrate({ id: "replacement", evener: { manager: true, projectManager: false } }),
+  );
+  expect(cleared).toMatchObject({
+    ref: before.ref,
+    threadId: "replacement",
+    manager: true,
+    projectManager: false,
+  });
+  const replacedProject = applyReadModel(
+    before,
+    testHydrate({ id: "replacement-project", evener: { manager: true, projectManager: true } }),
+  );
+  expect(replacedProject).toMatchObject({
+    ref: before.ref,
+    threadId: "replacement-project",
+    manager: true,
+    projectManager: true,
+  });
   for (const ref of ["local:new", "local:fork"]) {
     const fresh = testHydrate({ evener: { ref } });
-    expect(fresh).toMatchObject({ ref, manager: false });
+    expect(fresh).toMatchObject({ ref, manager: false, projectManager: false });
   }
-  const reconnected = applyReadModel(before, testHydrate({ evener: { manager: true, instanceId: "new-runtime" } }));
-  expect(reconnected).toMatchObject({ ref: before.ref, instanceId: "new-runtime", manager: true });
+  const reconnectedProject = applyReadModel(
+    before,
+    testHydrate({ evener: { manager: true, projectManager: true, instanceId: "new-runtime" } }),
+  );
+  expect(reconnectedProject).toMatchObject({
+    ref: before.ref,
+    instanceId: "new-runtime",
+    manager: true,
+    projectManager: true,
+  });
+  const reconnectedGlobal = applyReadModel(
+    before,
+    testHydrate({ evener: { manager: true, instanceId: "new-runtime" } }),
+  );
+  expect(reconnectedGlobal).toMatchObject({
+    ref: before.ref,
+    instanceId: "new-runtime",
+    manager: true,
+    projectManager: false,
+  });
 });
 
 // The subagent hold rides the same facet: one hold sequence orders both waits,

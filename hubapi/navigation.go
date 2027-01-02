@@ -251,12 +251,13 @@ type NavigationSessionSummary struct {
 	// Manager marks a session started as a Manager: an immutable start-time
 	// property, so a client can mark the role on the row without a metadata
 	// read. Absent on an ordinary session and from an older hub.
-	Manager    bool   `json:"manager,omitempty"`
-	Branch     string `json:"branch,omitempty"`
-	Favorite   bool   `json:"favorite,omitempty"`
-	Rename     bool   `json:"rename,omitempty"`
-	Live       bool   `json:"live"`
-	AskPending bool   `json:"ask_pending,omitempty"`
+	Manager        bool   `json:"manager,omitempty"`
+	ProjectManager bool   `json:"project_manager,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	Favorite       bool   `json:"favorite,omitempty"`
+	Rename         bool   `json:"rename,omitempty"`
+	Live           bool   `json:"live"`
+	AskPending     bool   `json:"ask_pending,omitempty"`
 	// AwaitingAnswer is true while the agent ended its turn on
 	// send_and_await_answer and the human's reply has not resumed it. It puts
 	// the row in NeedsYou like a question, but it is not one: AskPending stays

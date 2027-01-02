@@ -14,14 +14,25 @@ import (
 )
 
 func TestWorkspaceIdentityClearKeepsReferenceAndChangesInstance(t *testing.T) {
+	checkManagerClearAndResume(t, "--manager", false)
+}
+
+func TestProjectManagerClearAndResume(t *testing.T) {
+	checkManagerClearAndResume(t, "--project-manager", true)
+}
+
+func checkManagerClearAndResume(t *testing.T, flag string, project bool) {
+	t.Helper()
 	deps, state, args := newClearServeDeps(t)
-	args = append(args, "--manager")
+	args = append(args, flag)
 	var gotRef string
 	obs := runClearAttempt(t, deps, state, args, func(obs *clearObservation) {
 		read := clearThreadRead(t, state.srv)
 		gotRef = read.Thread.Evener.Ref
-		if !state.session(0).Meta().Manager || !state.session(1).Meta().Manager {
-			t.Errorf("Manager = initial:%t cleared:%t, want true for both", state.session(0).Meta().Manager, state.session(1).Meta().Manager)
+		for i := range 2 {
+			if meta := state.session(i).Meta(); !meta.Manager || meta.ProjectManager != project {
+				t.Errorf("session %d role = %t/%t, want true/%t", i, meta.Manager, meta.ProjectManager, project)
+			}
 		}
 	})
 	if obs.clearErr != nil {
@@ -38,8 +49,8 @@ func TestWorkspaceIdentityClearKeepsReferenceAndChangesInstance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load cleared metadata: %v", err)
 	}
-	if !meta.Manager {
-		t.Fatal("cleared session metadata lost Manager=true")
+	if !meta.Manager || meta.ProjectManager != project {
+		t.Fatal("cleared session metadata lost Manager role")
 	}
 
 	installServeScriptedProvider(t, &scriptedProvider{name: "openai"})
@@ -72,8 +83,8 @@ func TestWorkspaceIdentityClearKeepsReferenceAndChangesInstance(t *testing.T) {
 		if read.Thread.ID != obs.newSessionID {
 			t.Errorf("restarted public instance ID = %q, want %q", read.Thread.ID, obs.newSessionID)
 		}
-		if !read.Thread.Evener.Manager {
-			t.Error("restarted public projection lost Manager=true")
+		if !read.Thread.Evener.Manager || read.Thread.Evener.ProjectManager != project {
+			t.Error("restarted public projection lost Manager role")
 		}
 		cancel()
 		return http.ErrServerClosed
@@ -96,8 +107,8 @@ func TestWorkspaceIdentityClearKeepsReferenceAndChangesInstance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load restarted metadata: %v", err)
 	}
-	if !meta.Manager {
-		t.Fatal("restarted session metadata lost Manager=true")
+	if !meta.Manager || meta.ProjectManager != project {
+		t.Fatal("restarted session metadata lost Manager role")
 	}
 }
 
@@ -144,6 +155,19 @@ func TestResumeThenClearKeepsSessionLaunchChoices(t *testing.T) {
 				cleared := state.session(0)
 				if got := cleared.Meta().Config; !got.DisableSubagents || got.MaxSubagentDepth != 0 {
 					t.Errorf("cleared session config = disabled %v depth %d, want disabled with depth 0", got.DisableSubagents, got.MaxSubagentDepth)
+				}
+			},
+		},
+		{
+			name: "ProjectManager",
+			configure: func(meta *schema.SessionMeta) {
+				meta.Manager, meta.Config.Manager = true, true
+				meta.ProjectManager, meta.Config.ProjectManager = true, true
+			},
+			mutationID: "resume-clear-project-manager",
+			check: func(t *testing.T, state *clearTestState) {
+				if got := state.session(0).Meta(); !got.Manager || !got.ProjectManager {
+					t.Errorf("cleared Manager role = %t/%t", got.Manager, got.ProjectManager)
 				}
 			},
 		},

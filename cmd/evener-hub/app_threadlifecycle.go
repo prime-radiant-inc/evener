@@ -86,6 +86,9 @@ func hubThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appsour
 	if err := appwire.ValidateOptionalClientMutationID(params.ClientMutationID); err != nil {
 		return appwire.ThreadStartResponse{}, err
 	}
+	if params.ProjectManager && !params.Manager {
+		return startRefused(appwire.InvalidParams("projectManager requires manager"), params.ClientMutationID)
+	}
 	remote, forward, err := routeThreadStart(ctx, sources, params)
 	if err != nil {
 		return startRefused(err, params.ClientMutationID)
@@ -103,15 +106,16 @@ func hubThreadStart(ctx context.Context, cfg hubcore.WebConfig, sources *appsour
 
 func spawnRequestForPlan(cfg hubcore.WebConfig, params appwire.ThreadStartParams, plan localSpawnPlan) hubcore.SpawnRequest {
 	return hubcore.SpawnRequest{
-		ACPHarness:    plan.acpHarness,
-		ConfigOptions: plan.configOptions,
-		Project:       plan.resolved.Project,
-		Resolved:      plan.resolved,
-		WorkingDir:    plan.workingDir,
-		PluginRoot:    cfg.PluginRoot,
-		AgentsDocPath: hubAgentsDocPath(cfg),
-		Provider:      plan.modelRef.Provider,
-		Manager:       params.Manager,
+		ACPHarness:     plan.acpHarness,
+		ConfigOptions:  plan.configOptions,
+		Project:        plan.resolved.Project,
+		Resolved:       plan.resolved,
+		WorkingDir:     plan.workingDir,
+		PluginRoot:     cfg.PluginRoot,
+		AgentsDocPath:  hubAgentsDocPath(cfg),
+		Provider:       plan.modelRef.Provider,
+		Manager:        params.Manager,
+		ProjectManager: params.ProjectManager,
 	}
 }
 

@@ -37,7 +37,22 @@ func (a *hubScheduleAdapter) Now() time.Time {
 	return time.Now().UTC()
 }
 
-func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedule.Target, error) {
+func (a *hubScheduleAdapter) TargetProject(ctx context.Context, ref, cwd string) (appwire.SessionCallerScope, bool, error) {
+	if a.operations == nil {
+		return appwire.SessionCallerScope{}, false, appwire.Unavailable("session operations unavailable")
+	}
+	if ref == "" {
+		project, err := a.operations.launchProject(ctx, cwd)
+		return project, false, err
+	}
+	project, manager, err := a.operations.sessionProject(ctx, ref)
+	if isTargetDeletedError(err) || (isSessionUnavailableError(err) && a.operations.ownerConfirmsDeletion(ctx, ref)) {
+		return appwire.SessionCallerScope{}, false, schedule.ErrTargetMissing
+	}
+	return project, manager, err
+}
+
+func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string, projectScoped bool) (schedule.Target, error) {
 	if a.operations == nil {
 		return schedule.Target{}, appwire.Unavailable("session operations unavailable")
 	}
@@ -79,6 +94,9 @@ func (a *hubScheduleAdapter) ReadTarget(ctx context.Context, ref string) (schedu
 			}
 		}
 		if isScheduleDeadSessionError(err) || isScheduleTargetMissingError(err) {
+			if projectScoped && !isTargetDeletedError(err) && !a.operations.ownerConfirmsDeletion(ctx, ref) {
+				return schedule.Target{}, err
+			}
 			return schedule.Target{Exists: false}, nil
 		}
 		return schedule.Target{}, err
@@ -115,6 +133,21 @@ func targetFromThreadRead(resp appwire.ThreadReadResponse) schedule.Target {
 		ActiveTurnID: strings.TrimSpace(thread.Evener.ActiveTurnID), PendingTurnIDs: pending, ResumeRequired: thread.Evener.ResumeRequired,
 		AwaitingHuman: awaitingHuman, ActiveTurn: activeTurn,
 	}
+}
+
+func (a *hubScheduleAdapter) LookupLaunch(key string) (schedule.LaunchResult, string, error) {
+	if !a.cfg.CreationIdempotencyAvailable() {
+		return schedule.LaunchResult{}, "", appwire.Unavailable("creation store is unavailable")
+	}
+	rec, err := a.cfg.CreationStore.LookupStart(key)
+	if err != nil {
+		return schedule.LaunchResult{}, "", err
+	}
+	launch := schedule.LaunchResult{Ref: rec.CreatedRef, SessionID: rec.CreatedSessionID, InstanceID: rec.CreatedInstanceID}
+	if rec.TurnSnapshot != nil {
+		launch.TurnID = rec.TurnSnapshot.ID
+	}
+	return launch, rec.InitialTurnMutationID, nil
 }
 
 func (a *hubScheduleAdapter) LookupAcceptedStart(ctx context.Context, ref string, mutationIDs []string) (schedule.TurnResult, bool, error) {
@@ -177,7 +210,7 @@ func (a *hubScheduleAdapter) StartTurn(ctx context.Context, in schedule.TurnInpu
 	if a.operations == nil {
 		return schedule.TurnResult{}, appwire.Unavailable("session operations unavailable")
 	}
-	ctx = appserver.WithoutConnection(appsource.WithManagerInputCaller(ctx, ""))
+	ctx = appserver.WithoutConnection(appsource.WithManagerInputCaller(ctx, appwire.ManagerView{}))
 	expectedInstanceID := strings.TrimSpace(in.ExpectedInstanceID)
 	if expectedInstanceID == "" {
 		return schedule.TurnResult{}, fmt.Errorf("%w: expectedInstanceId is required", schedule.ErrLaunchRejected)

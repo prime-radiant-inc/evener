@@ -241,13 +241,18 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 		TS:        jm.now(),
 		WatchSend: &dropped,
 	}}); err != nil {
-		jm.enqueueWatchNotifications([]delivery.JobNotification{
-			watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send dropped state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
-		})
+		if reason != "" {
+			jm.enqueueWatchNotifications([]delivery.JobNotification{
+				watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send dropped state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
+			})
+		}
 		return err
 	}
 	jm.removePendingWatchSend(cfg, dropped.Key, dropped.UpdateSeq)
 	jm.releaseStableWatchReceipt(dropped.DeliveryID)
+	if reason == "" {
+		return nil // A scope change must not wake the Manager with the revoked identity.
+	}
 	diagnostic := watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send failed: delivery_id="+state.DeliveryID+": "+dropped.DiagnosticReason)
 	diagnostic.Provenance = provenance.Clone(lineage)
 	jm.enqueueWatchNotifications([]delivery.JobNotification{diagnostic})

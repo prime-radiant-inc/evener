@@ -101,7 +101,7 @@ func TestSetHumanNoteNoOpOnEqualText(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
 	if stored, err := s.SetHumanNote("outer-empty", ""); err != nil || stored.Note != "" {
-		t.Fatalf("empty save on empty note = %q, %v; want empty, nil", stored, err)
+		t.Fatalf("empty save on empty note = %q, %v; want empty, nil", stored.Note, err)
 	}
 	n := len(notesSteeringSnapshot(s))
 	if n != 0 {
@@ -116,7 +116,7 @@ func TestSetHumanNoteClearUsesClearedMarker(t *testing.T) {
 	s := newNotesToolSession(t)
 	mustSetHumanNote(t, s, "outer-1", "something")
 	if stored, err := s.SetHumanNote("outer-2", ""); err != nil || stored.Note != "" {
-		t.Fatalf("clear = %q, %v; want empty, nil", stored, err)
+		t.Fatalf("clear = %q, %v; want empty, nil", stored.Note, err)
 	}
 	queue := notesSteeringSnapshot(s)
 	if len(queue) != 2 {

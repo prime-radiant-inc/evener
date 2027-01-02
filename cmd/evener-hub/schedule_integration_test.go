@@ -308,6 +308,77 @@ func TestScheduleIntegration_HubRestartReconcilesRunningAndCompletedTurns(t *tes
 	}
 }
 
+func TestScheduleIntegration_ProjectTargetUnavailableAtOwner(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	ctrl, clock := newScheduleIntegrationFixture(t, nil, t0)
+	peer := newScheduleRPCWebFixture(t, nil)
+	remote := appsource.NewRemoteHubSource("remote", nil, func(context.Context, string) (*appwire.Client, error) {
+		return peer.client, nil
+	})
+	remote.SetHostOnline(func() bool { return true })
+	ctrl.web.sources.Add(remote)
+	// The controller lists the worker, but the owner has no daemon or saved index entry.
+	nav := managerProjectFixture(t, ctrl.web.schedules.operations)
+	project := resolvedProject(t, ctrl.workDir)
+	nav.mu.Lock()
+	nav.inputs.Tree.Projects[0].Key = project.ID
+	nav.inputs.SessionProjects["shared"] = project
+	nav.revision++
+	nav.mu.Unlock()
+	ctx := schedule.WithProject(t.Context(), appwire.SessionCallerScope{Repository: "example.org/repo"})
+	explicit, err := ctrl.service.Create(ctx, schedule.JobInput{
+		Name: "Check worker", Cron: "* * * * *", Timezone: "UTC", Session: "remote:shared", Prompt: "review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sticky, err := ctrl.service.Create(ctx, schedule.JobInput{
+		Name: "Continue review", Cron: "* * * * *", Timezone: "UTC", Session: schedule.SessionSticky,
+		CWD: ctrl.workDir, Model: "openai/gpt-5.2", Prompt: "review",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := ctrl.web.schedules.store
+	st, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Jobs[sticky.Definition.ID].TargetSession = "local:shared"
+	if err := store.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if target, err := ctrl.adapter.ReadTarget(t.Context(), "local:shared", false); err != nil || target.Exists {
+		t.Fatalf("unscoped target read = %+v, %v, want missing", target, err)
+	}
+	targets := []struct{ id, ref string }{
+		{explicit.Definition.ID, "remote:shared"},
+		{sticky.Definition.ID, "local:shared"},
+	}
+	for _, target := range targets {
+		if run, err := ctrl.service.RunNow(ctx, target.id); !isSessionUnavailableError(err) {
+			t.Errorf("manual fire on %s = %+v, %v, want unavailable", target.ref, run, err)
+		}
+	}
+	clock.Set(t0.Add(time.Minute))
+	if err := ctrl.web.schedules.loop.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	st, err = store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range targets {
+		js := st.Jobs[target.id]
+		if js.Pending == nil || js.Pending.Ref != target.ref || js.Pending.Reason != schedule.ReasonTargetUnavailable || len(js.Runs) != 0 || js.ActiveRun != nil {
+			t.Errorf("scheduled fire on %s = %+v, want pending on the same worker", target.ref, js)
+		}
+	}
+	if got := st.Jobs[sticky.Definition.ID].TargetSession; got != "local:shared" {
+		t.Errorf("sticky target = %q, want local:shared", got)
+	}
+}
+
 func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -393,7 +464,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 		if !peerDaemon.currentSession().HasPendingAsk() {
 			return false
 		}
-		tgt, readErr := ctrl.adapter.ReadTarget(ctx, remoteRef)
+		tgt, readErr := ctrl.adapter.ReadTarget(ctx, remoteRef, false)
 		return readErr == nil && tgt.AwaitingHuman
 	})
 	cancel()
@@ -427,7 +498,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 		t.Fatalf("human answer ask on peer: %v", err)
 	}
 	testwait.Until(t, "peer returns idle after answering ask", func() bool {
-		tgt, readErr := ctrl.adapter.ReadTarget(ctx, remoteRef)
+		tgt, readErr := ctrl.adapter.ReadTarget(ctx, remoteRef, false)
 		return readErr == nil && tgt.Exists && !tgt.Busy && !tgt.ActiveTurn && !tgt.AwaitingHuman
 	})
 	clock.Set(t0.Add(2*time.Minute + 5*time.Second))
@@ -451,7 +522,7 @@ func TestScheduleIntegration_TwoHubRemoteDispatchBusyAndFence(t *testing.T) {
 	//    ReadTarget must succeed with Exists=true, Busy=false so cold-resume works.
 	peer.spawner.stopDaemon(peerSessID)
 	peer.web.cfg.Past.RefreshOne(peerSessID)
-	coldTarget, err := ctrl.adapter.ReadTarget(ctx, remoteRef)
+	coldTarget, err := ctrl.adapter.ReadTarget(ctx, remoteRef, false)
 	if err != nil || !coldTarget.Exists || coldTarget.Busy {
 		t.Fatalf("ReadTarget(cold archived remote session) = (%+v, %v), want Exists=true, Busy=false, nil err", coldTarget, err)
 	}
@@ -520,11 +591,11 @@ func TestScheduleIntegration_InterruptsActiveTurnAndDelivers(t *testing.T) {
 		return pollErr == nil && rs.Status == schedule.StatusSucceeded
 	})
 	testwait.Until(t, "setup session is idle", func() bool {
-		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
+		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref, false)
 		return readErr == nil && tgt.Exists && !tgt.Busy
 	})
 
-	idle, err := f.adapter.ReadTarget(ctx, created.Ref)
+	idle, err := f.adapter.ReadTarget(ctx, created.Ref, false)
 	if err != nil {
 		t.Fatalf("ReadTarget(idle): %v", err)
 	}
@@ -541,7 +612,7 @@ func TestScheduleIntegration_InterruptsActiveTurnAndDelivers(t *testing.T) {
 		t.Fatal("active turn did not reach provider")
 	}
 	testwait.Until(t, "ReadTarget sees active turn", func() bool {
-		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref)
+		tgt, readErr := f.adapter.ReadTarget(ctx, created.Ref, false)
 		return readErr == nil && tgt.ActiveTurn && tgt.ActiveTurnID == active.TurnID
 	})
 
@@ -719,7 +790,7 @@ func TestScheduleIntegration_DeadSessionWithUnfinishedInputTakesItsTurn(t *testi
 		f.web.cfg.Past.RefreshOne(sess.ID())
 		// The first read of a copied session indexes its history.
 		testwait.UntilSeen(t, "the stopped session's history is served", func() (bool, string) {
-			target, err := f.adapter.ReadTarget(t.Context(), ref)
+			target, err := f.adapter.ReadTarget(t.Context(), ref, false)
 			return err == nil && target.Exists, fmt.Sprintf("target=%+v err=%v", target, err)
 		})
 		created, err := f.service.Create(t.Context(), schedule.JobInput{

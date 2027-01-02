@@ -40,6 +40,11 @@ func forceStopRemoteThread(ctx context.Context, cfg hubcore.WebConfig, params ap
 	if err != nil {
 		return err
 	}
+	// Only the controller knows the Manager's project. The peer receives a
+	// daemon-wide command, so confirm its whole subtree before forwarding.
+	if err := checkProjectDaemonControl(ctx, remote, params.Ref); err != nil {
+		return err
+	}
 	return remote.ForceStopThread(ctx, params)
 }
 
@@ -188,7 +193,7 @@ func (r *forceStopRun) openProcess(ctx context.Context) error {
 	r.onCleanup(func(error) { r.descendants.finish() })
 	// These are admission fences, not aliases or durable resume targets. Hub
 	// restart drops the old connections and queued requests altogether.
-	if err := r.descendants.scan(ctx); err != nil {
+	if err := r.descendants.scan(ctx, projectTargets(ctx)); err != nil {
 		return err
 	}
 	r.preCancellationDescendants = slices.Clone(r.descendants.fences)
@@ -422,7 +427,7 @@ func (r *forceStopRun) stop(ctx context.Context) error {
 		// termination was in progress before releasing any recovery admission fence.
 		scanCtx, cancelScan := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancelScan()
-		if err := r.descendants.scan(scanCtx); err != nil {
+		if err := r.descendants.scan(scanCtx, nil); err != nil {
 			return err
 		}
 	}
@@ -466,8 +471,12 @@ func (d *forceStopDescendants) finish() {
 }
 
 // scan fences every delegate the daemon's ownership journal lists that is not
-// fenced yet.
-func (d *forceStopDescendants) scan(scanCtx context.Context) error {
+// fenced yet. Only the pre-signal scan can refuse a Project Manager's stop;
+// after exit every affected delegate needs a fence regardless of its project.
+func (d *forceStopDescendants) scan(scanCtx context.Context, allowed func(string) bool) error {
+	if allowed != nil && (d.stateDir == "" || !allowed(localAppRef(d.sessionID))) {
+		return appwire.InvalidRequest("daemon ownership is not confirmed in this project")
+	}
 	if d.stateDir == "" {
 		return nil
 	}
@@ -477,6 +486,9 @@ func (d *forceStopDescendants) scan(scanCtx context.Context) error {
 	}
 	var added []string
 	for _, id := range ids {
+		if allowed != nil && !allowed(localAppRef(id)) {
+			return appwire.InvalidRequest("delegate subtree is not confirmed in this project")
+		}
 		if !d.fenced[id] {
 			d.fenced[id] = true
 			added = append(added, id)

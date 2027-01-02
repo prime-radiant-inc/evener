@@ -68,7 +68,9 @@ See [Upgrade the hub](evener-hub.md#upgrade-the-hub). Updating or backing up you
 
 ## Managers on remote machines
 
-A [Manager session](automation.md#manager-sessions) manages the sessions its own hub can reach, wherever you view it from. A native Evener Manager on your hub can start independent workers on your connected hosts. A Manager running on a host sees what that host's hub sees.
+A [Manager](automation.md#manager-sessions) uses the hub where it runs, wherever you view it from. A Global Manager can supervise sessions on that hub and its connected hosts, including Project Managers. A native Global Manager with delegation enabled can also start independent workers on those hosts.
+
+A Project Manager can supervise an ordinary session on a connected host when both hubs group the checkouts under the same recorded repository. Matching directory names alone don't qualify. To schedule work in that remote session, give the Manager its session link. The schedule stays on the Manager's hub.
 
 On either side of a direct connection, sessions with peer tools can see what sessions on the other hub are working on and send them messages. External harnesses need full mode (`mode = "full"` under `[mcp.<id>]`) to receive messages. A traditional ACP session can appear in the list but can't receive messages, even with `tools = true`.
 

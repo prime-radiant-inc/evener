@@ -19,6 +19,28 @@ func registerSessionDeleteHandler(server *appserver.Server, handler sessionDelet
 	})
 }
 
+func (s *WebServer) checkSessionDeletionTargets(ctx context.Context, record hubcore.DeletionRecord) error {
+	allowed := projectTargets(ctx)
+	if allowed == nil {
+		return nil
+	}
+	for _, target := range record.Targets {
+		if allowed(target.Ref) {
+			continue
+		}
+		// A committed tree retains swept targets. Only a tombstone in
+		// the recorded bucket and confirmed absence prove removal.
+		if record.State == hubcore.DeletionStateDeleting {
+			dir, deleted, err := s.missingSessionDeletionStateDir(target.ThreadID)
+			if err == nil && deleted && dir == s.projectDeletionStateDir(target.StateProjectID, record.ProjectID, target.ThreadID, nil) {
+				continue
+			}
+		}
+		return appwire.InvalidRequest("all deleted sessions must be confirmed in this project")
+	}
+	return nil
+}
+
 // sessionDelete removes one ended or confirmed-crashed local session without
 // touching project siblings; IncludeChildren additionally removes that
 // session's delegated ACP child transcripts. It reuses the project-deletion
@@ -44,6 +66,9 @@ resolve:
 	// retry must resume the remaining targets before the index decides whether
 	// the root still exists.
 	if record, ok := s.cfg.DeletionStore.DeletingSession(threadID); ok {
+		if err := s.checkSessionDeletionTargets(ctx, record); err != nil {
+			return appwire.SessionDeleteResponse{}, err
+		}
 		return s.resumeSessionDelete(ctx, record)
 	}
 
@@ -90,8 +115,11 @@ resolve:
 			}
 		}
 	}
-	projectID := projectKeyForStateDir(pe.StateDir)
 	record := hubcore.DeletionRecord{Targets: targets}
+	if err := s.checkSessionDeletionTargets(ctx, record); err != nil {
+		return appwire.SessionDeleteResponse{}, err
+	}
+	projectID := projectKeyForStateDir(pe.StateDir)
 	release, ownerErr := s.acquireProjectDeletionOwnership(ctx, record, stateDirs)
 	if ownerErr != nil {
 		if errors.Is(ownerErr, errRefreshDeletion) {

@@ -39,6 +39,22 @@ struct SessionRepositoryTests {
         #expect(branchOnly.gitLocation(checkout: GitHeadResponse(head: "topic", originUrl: "https://github.com/team/record")).repository?.name == "team/record")
     }
 
+    @Test func aThreadReadKeepsTheManagersScope() {
+        func model(manager: Bool, projectManager: Bool) -> ThreadModel {
+            var history = Kit.read([])
+            history.thread.evener.manager = manager
+            history.thread.evener.projectManager = projectManager
+            return ThreadModel(readFields: history, ref: Kit.ref, now: .now)
+        }
+
+        let ordinary = model(manager: false, projectManager: false)
+        let global = model(manager: true, projectManager: false)
+        let project = model(manager: true, projectManager: true)
+        #expect(!ordinary.manager && !ordinary.projectManager)
+        #expect(global.manager && !global.projectManager)
+        #expect(project.manager && project.projectManager)
+    }
+
     @Test func theRemoteSessionsRecordedRepositoryNeverTriggersALocalCheckoutProbe() async throws {
         let ref = "builder:session"
         var history = Kit.read([])

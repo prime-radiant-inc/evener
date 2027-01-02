@@ -156,6 +156,7 @@ final class DemoSession {
     var clearCount = 0
     var instanceID: String { clearCount == 0 ? id : id + "-clear-" + String(clearCount) }
     var manager = false
+    var projectManager = false
     var source = DemoValue.localSource
     var enabledPlugins: [String]?
 

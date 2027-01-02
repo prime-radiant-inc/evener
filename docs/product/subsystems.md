@@ -64,7 +64,7 @@ executable provides the commands that launch these processes. See
 | Use a plugin, skill, hook, or external tool | S17–S19 extensions | S14 execution boundaries, S15 credentials |
 | Approve access beyond a selected sandbox | S14 execution boundaries | S05 approval requests and decisions; S02–S03 client controls |
 | See and control the hub's scheduled jobs | S02 the [Schedules page](scheduled-jobs.md#web-schedules-page) | S05 AppWire schedule methods, S06 hub schedule routes ([scheduled jobs](scheduled-jobs.md)), S21 doctor schedules |
-| Let one session manage another | S01 Manager start parameter; S08–S09 durable session bit | S02–S03 read-only indication, S05 authenticated binding, S06–S07 routing, S10–S12 history, input and local/remote watches |
+| Let one session manage another | S01 Manager role and scope at start; S08–S09 durable session metadata | S02–S03 read-only indication, S05 authenticated binding, S06–S07 project checks and routing, S10–S12 history, input and local/remote watches |
 | Let one session start another independent session | S01 session-spawning launch setting; S08–S09 durable session bit; S14 start_session tool | S05 authenticated binding, S06 hub routing, S10 history, S11 durable input and peer messages; S12 owns delegates, not these sessions |
 | Diagnose a stuck session or repair setup | S21 diagnostics; S15 settings | The affected subsystem's authority and recovery owner below |
 
@@ -211,7 +211,7 @@ For [history serving facts](history-content.md#serving-facts-and-status-comparis
 **S10** owns saved-index coverage and the execution frontier of each immutable
 view. In **S09**, [`conversation.ExecutionAnnouncements`](../../agent/internal/conversation/announcements.go)
 owns the recorded frontier and queues first-record announcements.
-The [session's writer hook](../../agent/session_frontier.go) stamps the turn ID
+The [session's writer hook](../../agent/session_events.go) stamps the turn ID
 and sequence under the frontier lock, even if a retained record still needs
 to sync. It releases that lock and calls the external listener before queuing
 the announcement. Restore seeds an empty frontier from validated history.
@@ -611,7 +611,7 @@ and [recovers steering provenance](../../agent/internal/conversation/steering.go
 from journal records. The [delegate store](../../agent/internal/delegatestore/transcript_author.go)
 identifies the logical parent from durable lineage.
 
-S09's [event stream](../../agent/event_stream.go) serializes sends with close.
+S09's [event stream](../../agent/session_events.go) serializes sends with close.
 A full queue can drop local events until a lossless consumer registers;
 descendant forwarding continues independently. The [close deadline](../../agent/session_close.go)
 is published outside the stream lock so a waiting sender can observe it.
@@ -740,7 +740,7 @@ When queued messages become one steering input, [admission](../../agent/internal
 combines them in order, adjusts mention offsets and renumbers colliding
 attachment markers in both the text and the attachments.
 Command selection resolves catalog keys and expands bodies in
-[session command selection](../../agent/session_command_selection.go), records
+[session command selection](../../agent/session_skills.go), records
 preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
 and [admission](../../agent/internal/admission/commands.go) appends the selected
 bodies beside the original input.
@@ -751,14 +751,14 @@ or command selections, and
 before the session appends the turn.
 The loop owns queue claims, lock lifetimes, effects and ordering, and
 evaluates the goal when admission allows it.
-One [native run](../../agent/turn_run.go) lasts for one input. Its
+One [native run](../../agent/turn_attempt.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
 pending previews across rounds. It times each round, passes tool calls from
 the filtered reply to execution and decides when to repeat, advance or finish. The
 [session](../../agent/session_lifecycle.go) makes the model call,
 [applies reply classification and tool-call stripping](../../agent/internal/turn/reply.go),
 handles the
-[response](../../agent/turn_round.go) and [executes tools](../../agent/turn_tools.go).
+[response](../../agent/turn_round.go) and [executes tools](../../agent/turn_round.go).
 The driver checks for [repeated tool calls](../../agent/internal/turn/tool_loops.go)
 across rounds of that input. It counts tool rounds, server continuations and
 empty or bare-text retries separately. The
@@ -994,27 +994,30 @@ S14 [tool disclosure](../developing-evener/system-prompting.md#tool-surface-desi
 follows the model's context: a pending or retained definition suppresses another
 copy. If the last copy is lost, the next matching trigger supplies it again.
 
-Manager is an immutable session start property, not another management
-subsystem. Anyone authorized to start a native Evener session may pass
-`manager: true` to `thread/start`. The hub rejects it for external ACP
-harnesses. S08–S09 persist the bit in session metadata and preserve it
-through resume, process restart and Clear. Fresh roots and forks do not inherit
-it; a new Manager requires an explicit start parameter. A missing bit is false,
-with no migration of existing sessions.
+Anyone authorized to start a native Evener session can start a Global Manager
+with `manager: true` or a Project Manager by also setting `projectManager: true`
+on `thread/start`. The hub rejects a scope without the role and Manager starts
+for external ACP harnesses. S08–S09 preserve both flags through resume, process
+restart and Clear. Fresh roots, forks and delegates do not inherit them.
 
-The daemon owns `thread.evener.manager`; S06 reads it, projects it on navigation
-session summaries, and S02–S03 show a read-only indication on session details,
-rail rows and their hover cards. S05 authenticates the local daemon binding and identifies
-cooperating remote peers. S06–S07 route source-qualified discovery, model reads
-and controls through the Manager's own hub, including remote targets and other
-Managers. S08–S11 own target mutations, actor-attributed history and approval.
+The daemon owns `thread.evener.manager` and `thread.evener.projectManager`.
+S06 projects them on navigation rows; S02–S03 show the role read-only.
+S05 authenticates the local daemon binding and identifies cooperating peers.
+S06–S07 route operations through the Manager's own hub. A Global Manager can
+supervise both kinds of Manager. For a Project Manager the hub [checks each
+target](../../cmd/evener-hub/session_manager_project.go) against the current
+Evener project, including on connected hosts. Only ordinary sessions qualify.
+The [scheduler](scheduled-jobs.md#project-managers) retains the project on
+restricted jobs and attempts. S08–S11 own target mutations, actor-attributed
+history and approval.
 S12 owns recorded observations and bounded recovery through the same local and
 remote subscription paths used by human clients. Reattachment checks the
 caller's ref and instance and retains only the same target instance and
 generation; replacement or runtime restart ends the watch durably with
 re-registration guidance. Authenticated Manager input and sandbox approval use
 the target's ordinary human owners and retain the caller's actor identity.
-Native Managers with `delegate` can start workers on any host their hub can reach: the
+Only native Global Managers with `delegate` can start independent workers on
+any host their hub can reach: the
 create block's optional `host` is forwarded as the start source, the hub's own
 roster resolves or refuses it, and the receiving hub spawns locally under its
 own validation. The create call takes `prompt`, `hub` and
@@ -1024,7 +1027,7 @@ arguments such as `name` do not apply to a created worker and are refused
 with the arguments named rather than silently dropped, while a worker's
 display name comes from `session_control`'s `rename` on its returned ref. See
 [automation](../automation.md#manager-sessions), [job control](../internals/job-control.md#manager-observation-evidence),
-and [remote operations](../evener-hub-remote-operations.md#remote-manager-and-input-support).
+and [remote operations](../internals/evener-hub-operations.md#remote-manager-and-input-support).
 
 Session spawning is a separate start-time allowance, not Manager authority or
 delegation. S01 resolves the global-layer launch default `session_spawning`

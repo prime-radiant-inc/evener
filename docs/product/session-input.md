@@ -95,7 +95,7 @@ applies recovered steering evidence, while
 pending turns and acknowledges recovery outcomes. A stopped session shows the
 same waiting input without writing the recovery result to disk.
 Command selection resolves catalog keys and expands bodies in
-[session command selection](../../agent/session_command_selection.go), records
+[session command selection](../../agent/session_skills.go), records
 preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
 and [admission](../../agent/internal/admission/commands.go) appends selected
 bodies beside the original input. The
@@ -236,6 +236,9 @@ daemon runs.
 Every client holds the same set of waiting inputs, whether it was open when they
 changed or opens later. In the browser or on iPhone, click or tap a Manager's
 sender label to open the session that sent the message, even while it waits.
+The hub supplies the Manager's ref and scope from the authenticated session.
+Waiting and recorded messages distinguish Global Managers from Project
+Managers without looking up the sender or interpreting the message text.
 For a Manager local to a remote hub, the controller uses that host's name in
 place of `local`. When a turn takes a queued message, it keeps the original
 sender and link.
@@ -297,8 +300,10 @@ follow-up, pass `child_id`, `after_run`, `brief`, and `request_id`.
 Use the latest settled run for `after_run`. Leave out `input_mode`:
 in a Manager, a session ref with `input_mode` is input the hub applies to
 that session, and the same ref with only `content` or `retryMessageId` is a
-message that session answers as its own notification. A Manager with peer
-tools reaches its own children by delegate ID as before.
+message that session answers as its own notification. A Project Manager can
+apply input only to ordinary sessions in its current Evener project. Sending
+a peer message gives no authority to steer the recipient or answer a pending
+question. A Manager with peer tools reaches its own children by delegate ID.
 
 A native top-level session, including a Manager, can receive a message without
 peer tools. An ACP session needs a live full-mode host to receive messages.
@@ -492,7 +497,7 @@ A disk that refuses a claimed message does not lose it, whether the transcript
 refuses its entry or the journal its claim. The message goes back where it was
 claimed from and stays visible there. It is tried once more at once, and after
 that the probe and the wakes leave accepted messages alone until the session's
-[one wait for the disk](../../agent/session_disk_wait.go) ends. That wait grows
+[one wait for the disk](../../agent/session_fail_closed.go) ends. That wait grows
 from a quarter of a second to five seconds until the transcript takes an entry.
 The message then runs once, ahead of those accepted after it, without a client
 or a restart. A steer the disk refused is parked instead and waits for the next

@@ -247,6 +247,25 @@ func TestFeatureSetOptionalJSONFields(t *testing.T) {
 	}
 }
 
+func TestProjectManagerWire(t *testing.T) {
+	for _, dst := range []any{&ThreadStartParams{}, &EvenerThread{}, &ManagerView{}} {
+		if err := json.Unmarshal([]byte(`{"manager":true,"projectManager":true}`), dst); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var role struct{ Manager, ProjectManager bool }
+		if err := json.Unmarshal(data, &role); err != nil {
+			t.Fatal(err)
+		}
+		if !role.Manager || !role.ProjectManager {
+			t.Errorf("%T lost project authority: %s", dst, data)
+		}
+	}
+}
+
 func TestThreadStartIdempotencyJSON(t *testing.T) {
 	emptyParams, err := json.Marshal(ThreadStartParams{CWD: "/tmp"})
 	if err != nil {

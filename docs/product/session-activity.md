@@ -161,7 +161,11 @@ mark lives on the hub: a live navigation row carries its `seen_through`, and
 the activity read carries when the session's tree last moved (`lastMovedAt`).
 Manager discovery is also a shallow read: it lists source-qualified sessions
 and every configured host, even if that host has no sessions or is offline.
-It does not open activity rows, mark a session seen, acknowledge reports or
+For a [Project Manager](../internals/managers.md#project-admission), the hub
+filters live and saved sessions to confirmed ordinary members of the same
+Evener project before paging. Navigation rows carry `manager` and
+`project_manager` so clients can show the role without a detail read.
+Discovery does not open activity rows, mark a session seen, acknowledge reports or
 expose host credentials. Discovery pages in a stable order: creation time
 newest first, then source-qualified ref, so successive reads stay diffable.
 The row after a page's last one is named by its continuation cursor, and
@@ -173,6 +177,9 @@ summary, or uses `resource:"delegates"`, `"jobs"` or `"watches"` and follows
 each collection's cursor. Each row retains its qualified owner, so a child
 read cannot confer the parent's writable identity. Partial and unknown counts
 keep their existing meanings; they are not inferred from navigation.
+For a Project Manager each activity request checks owners against a single
+project snapshot, including children hidden from navigation. A summary leaves
+totals unknown when they could include an excluded owner.
 
 Manager discovery joins `attentionLevel` and `attentionAsOf` through the same
 workspace-ref map as the roster broker. The level is `needs_you`, `error`,
@@ -227,8 +234,14 @@ lane-scoped status/history reads remain the detection and recovery path when
 every push delivery is lost. See [session questions](session-questions.md) and
 [Manager automation](../automation.md#manager-questions-and-fenced-answers).
 
-The Manager role is fixed at session start and persists across resume, process
-restart and Clear. Its `job_watch` belongs to its receiving session's watch
+The Manager role and scope are fixed at session start and persist across
+resume, process restart and Clear. If the hub can no longer confirm a watched
+target in the project, the individual watch pauses and drops ineligible
+updates. It resumes with current state when membership is confirmed again.
+The [roster](../internals/managers.md#roster-watch) refreshes the affected
+Manager's view, even to an empty set, without reporting a false end.
+
+A Manager's `job_watch` belongs to its receiving session's watch
 activity, even while it observes an independent worker. A hub watch create
 takes the ordinary watch arguments that apply to a session watch — the `note`
 payload rides every delivery, and `every` throttles observation fires where
@@ -323,6 +336,13 @@ the remote list identifies it. Status, finish time, reply excerpt and failure
 information come from the same read. An overlapping or retained remote list
 cannot undo a newer status for the same instance. Periodic discovery still
 covers missed events and unsubscribed sessions.
+
+Navigation requests a status-only `thread/list` from each attached host. It
+includes saved sessions beyond the default preview because an older session's
+recorded repository can change how the hub groups a checkout. The remote hub
+answers from indexed titles, roles, project and status facts without opening
+each saved session's metadata or notes. Ordinary lists still load detail for
+the requested page.
 
 An active turn can start before the daemon consumes the answer. When the
 pending question or awaited reply clears, the daemon publishes the updated

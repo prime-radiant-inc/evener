@@ -523,7 +523,7 @@ type Session struct {
 	// failedClosed is set when a served session fails closed
 	// (session_fail_closed.go).
 	failedClosed failClosedState
-	// disk is the wait for a disk that refused a write (session_disk_wait.go).
+	// disk is the wait for a disk that refused a write (session_fail_closed.go).
 	disk diskWait
 	// userInputEntry is the 1-based entry index of the latest USER_INPUT
 	// entry the session recorded, 0 before one is; guarded by mu.
@@ -897,7 +897,7 @@ type Session struct {
 	readHistory readhistory.History
 
 	// SESSION_END deduplication: emitted exactly once across ProcessInput and Close.
-	// Guarded by mu; read and written only in session_end.go.
+	// Guarded by mu; read and written only in session_lifecycle.go.
 	sessionEndEmitted bool
 
 	naming naming.State

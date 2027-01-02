@@ -884,12 +884,16 @@ correlate an `open` record, its frames, and the final `close` record.
 
 ## Remote Manager and input support
 
-A Manager manages sessions reachable through its own hub. Start it with
-`manager: true` in the AppWire `thread/start` parameters; anyone authorized to
-start a session may set that immutable bit. The daemon persists and reports it,
-and the hub reads the projection. A Manager on hub B uses B for `job_status`
-and other management calls, even when someone views or starts it through hub A.
-Hub A does not install a runtime binding on B's Manager.
+A Manager on hub B uses B for `job_status` and other management calls, even
+when someone views or starts it through hub A. Hub A does not install a
+runtime binding on B's Manager.
+
+On AppWire `thread/start`, `manager: true` starts a Global Manager. It can
+supervise any session its own hub can reach, including Project Managers.
+Add `projectManager: true` to limit supervision to ordinary sessions in the
+[same Evener project](managers.md#project-admission) across connected hosts.
+The daemon persists and reports both flags. The hub checks current membership
+using project information from each session's host.
 
 ```mermaid
 flowchart LR
@@ -914,17 +918,16 @@ supply caller authority or actor metadata.
 
 Session configuration supplies Manager schemas even while transport is down.
 Calls may report unavailable, but healthy ordinary session work continues.
-Resume, process restart and Clear preserve the Manager bit; fresh roots and forks
-do not inherit it. See [Manager sessions](../automation.md#manager-sessions).
+Resume, process restart and Clear preserve the role and scope. Fresh roots and
+forks do not inherit them. See [Manager sessions](../automation.md#manager-sessions).
 
 The shared remote source carries text Send, Queue and Steer, plus skill and command input **only when the target advertises those capabilities**. Human and Manager input use the same remote mutation receipts and target validation. Unsupported input modes stay unavailable; unrelated remote mutations are not advertised. Reads, status and sandbox approval use their existing routes.
 
-Manager worker creation reaches any host the Manager's hub can reach through the
-`delegate` branch's optional `hub.host`: the hub's roster is the authority, an
-unknown or unreachable host is refused there, and the receiving hub spawns
-locally under its own cwd/model validation. An absent host keeps the historical
-local default. Discovery of an empty remote host and its model catalog still
-does not create a worker there on its own.
+Only a native Global Manager can use `delegate` with `hub` to start an
+independent worker. The optional `hub.host` selects a host from the Manager's
+hub roster and defaults to local. The hub refuses unknown or unreachable
+hosts. The receiving hub checks the working directory and model before
+starting the worker. Discovering a host and its models creates no session.
 
 The real two-hub localhost SSH
 [remote approval test](../../cmd/evener-hub/manager_readiness_approval_test.go)

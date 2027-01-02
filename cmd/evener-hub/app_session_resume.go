@@ -190,6 +190,9 @@ func shutdownThreadTolerateExited(ctx context.Context, cfg hubcore.WebConfig, so
 		if err := ensureThreadActionAvailable(ctx, source, params.Ref, "", "shutdown"); err != nil {
 			return struct{}{}, err
 		}
+		if err := checkProjectDaemonControl(ctx, source, params.Ref); err != nil {
+			return struct{}{}, err
+		}
 		return struct{}{}, source.ShutdownThread(ctx, params)
 	}
 	var err error

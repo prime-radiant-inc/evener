@@ -426,21 +426,25 @@ public struct ManagerView: Codable, Hashable, Sendable {
     public var ref: String
     public var instanceId: String
     public var manager: Bool
+    public var projectManager: Bool
 
     public init(
         ref: String = "",
         instanceId: String = "",
-        manager: Bool = false
+        manager: Bool = false,
+        projectManager: Bool = false
     ) {
         self.ref = ref
         self.instanceId = instanceId
         self.manager = manager
+        self.projectManager = projectManager
     }
 
     private enum CodingKeys: String, CodingKey {
         case ref
         case instanceId
         case manager
+        case projectManager
     }
 
     public init(from decoder: any Decoder) throws {
@@ -452,6 +456,7 @@ public struct ManagerView: Codable, Hashable, Sendable {
         self.ref = try container.decodeIfPresent(String.self, forKey: .ref) ?? ""
         self.instanceId = try container.decodeIfPresent(String.self, forKey: .instanceId) ?? ""
         self.manager = try container.decodeIfPresent(Bool.self, forKey: .manager) ?? false
+        self.projectManager = try container.decodeIfPresent(Bool.self, forKey: .projectManager) ?? false
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -460,6 +465,9 @@ public struct ManagerView: Codable, Hashable, Sendable {
         try container.encode(self.instanceId, forKey: .instanceId)
         if self.manager {
             try container.encode(self.manager, forKey: .manager)
+        }
+        if self.projectManager {
+            try container.encode(self.projectManager, forKey: .projectManager)
         }
     }
 }

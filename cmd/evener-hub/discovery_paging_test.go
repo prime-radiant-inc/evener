@@ -89,7 +89,7 @@ func TestManagerDiscoveryResolvesRootsOnlyForThePage(t *testing.T) {
 	owner := &sessionOperations{cfg: cfg, sources: sources, relays: newHubRelay(server, cfg, sources), server: server}
 	loaded := recordPastMetaLoads(t)
 
-	result, err := owner.discover(context.Background(), appwire.ThreadListParams{Limit: 1})
+	result, err := owner.discover(context.Background(), appwire.ManagerView{Manager: true}, appwire.ThreadListParams{Limit: 1})
 	if err != nil {
 		t.Fatalf("discovery: %v", err)
 	}
@@ -160,6 +160,48 @@ func TestManagerDiscoveryAsksForTheWholeRoster(t *testing.T) {
 	// page-sized request would hide every session past the first hundred.
 	if limit := source.limits[0]; limit <= 100 {
 		t.Fatalf("source asked for limit %d, want the whole roster above the index default", limit)
+	}
+}
+
+func TestProjectManagerRemoteArchiveMembership(t *testing.T) {
+	const origin = "https://example.org/team/repo.git"
+	for _, conflict := range []bool{false, true} {
+		t.Run(fmt.Sprintf("conflict=%t", conflict), func(t *testing.T) {
+			home := schema.EnvironmentInfo{WorkingDir: t.TempDir(), GitOriginURL: origin}
+			clone := schema.EnvironmentInfo{WorkingDir: t.TempDir(), GitOriginURL: origin}
+			// The oldest session falls outside thread/list's default saved preview.
+			saved := make([]schema.SessionMeta, 101)
+			for i := range saved {
+				stamp := time.Unix(1700000000-int64(i), 0).UTC()
+				saved[i] = schema.SessionMeta{ID: fmt.Sprintf("worker%03d", i), CreatedAt: stamp, UpdatedAt: stamp, EnvInfo: clone}
+			}
+			saved[1].IsSubagent, saved[1].ParentSessionID = true, saved[0].ID
+			saved[2].IsSubagent, saved[2].ParentSessionID, saved[2].Manager = true, saved[0].ID, true
+			saved[3].Manager, saved[3].ProjectManager = true, true
+			if conflict {
+				saved[100].EnvInfo.GitOriginURL = "https://example.org/team/other.git"
+			}
+			peer := testWebConfig(t, hubcore.WebConfig{})
+			peer.Past.SeedForTest(saved)
+			owner, _ := coldPeerController(t, peer, newExitedLocalRegistry())
+			web := NewWebServer(testWebConfig(t, hubcore.WebConfig{}))
+			web.sources = owner.sources
+			web.injectMetasForTest([]schema.SessionMeta{{ID: "manager", Manager: true, ProjectManager: true, EnvInfo: home}})
+			owner.cfg, owner.navigation = web.cfg, web.navigation
+			caller := appwire.ManagerView{Ref: "local:manager", Manager: true, ProjectManager: true}
+			allowed := owner.managerTargets(t.Context(), caller)
+			if allowed("peer:worker002") {
+				t.Error("admitted a Manager hidden from navigation")
+			}
+			if allowed("peer:worker003") {
+				t.Error("admitted a saved Project Manager")
+			}
+			for _, ref := range []string{"peer:worker000", "peer:worker001", "peer:worker100"} {
+				if got := allowed(ref); got == conflict {
+					t.Errorf("%s admitted = %v, want %v", ref, got, !conflict)
+				}
+			}
+		})
 	}
 }
 

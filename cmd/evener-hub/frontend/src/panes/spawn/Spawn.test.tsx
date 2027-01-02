@@ -325,16 +325,120 @@ test("the Advanced row summary reflects active overrides and Manager mode", asyn
   expect(initialSummary).not.toBe("");
 
   await user.click(screen.getByTestId("spawn-advanced-summary"));
-  await user.click(screen.getByRole("switch", { name: "Start as Manager" }));
-  const managerSummary = screen.getByTestId("spawn-advanced-value").textContent ?? "";
-  expect(managerSummary).not.toBe(initialSummary);
+  const panel = screen.getByTestId("spawn-advanced-options");
+  const managerRole = within(panel).getByTestId("spawn-manager-role");
+  expect(within(managerRole).queryByRole("switch")).toBeNull();
+  const choices = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
+  expect(choices).toHaveLength(3);
+  await user.click(choices[1] as HTMLElement);
+  const allProjectsSummary = screen.getByTestId("spawn-advanced-value").textContent ?? "";
+  expect(allProjectsSummary).not.toBe(initialSummary);
+  await user.click(choices[2] as HTMLElement);
+  const projectManagerSummary = screen.getByTestId("spawn-advanced-value").textContent ?? "";
+  expect(projectManagerSummary).not.toBe(allProjectsSummary);
 
   await user.type(screen.getByLabelText("Max rounds"), "12");
   await waitFor(() => {
     const withOverride = screen.getByTestId("spawn-advanced-value").textContent ?? "";
-    expect(withOverride).not.toBe(managerSummary);
+    expect(withOverride).not.toBe(projectManagerSummary);
+    expect(withOverride).not.toBe(allProjectsSummary);
     expect(withOverride).not.toBe(initialSummary);
   });
+});
+
+test("Manager starts Off and every choice updates both role flags in one draft update", async () => {
+  const user = setupUser();
+  renderSpawn(readyClient());
+  await settled();
+  const draft = spawnDraftsStore.getState().current;
+  if (!draft) throw new Error("missing spawn draft");
+  expect(draft.fields.getState()).toMatchObject({ manager: false, projectManager: false });
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const panel = screen.getByTestId("spawn-advanced-options");
+  const managerRole = within(panel).getByTestId("spawn-manager-role");
+  expect(within(managerRole).queryByRole("switch")).toBeNull();
+  const choices = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
+  expect(choices).toHaveLength(3);
+  const checked = () => choices.map((choice) => choice.getAttribute("aria-checked"));
+  expect(checked()).toEqual(["true", "false", "false"]);
+
+  const transitions: Array<{ manager: boolean; projectManager: boolean }> = [];
+  const unsubscribe = draft.fields.subscribe((fields) => {
+    transitions.push({ manager: fields.manager, projectManager: fields.projectManager });
+  });
+  try {
+    await user.click(choices[1] as HTMLElement);
+    expect(checked()).toEqual(["false", "true", "false"]);
+    expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: false });
+
+    await user.click(choices[2] as HTMLElement);
+    expect(checked()).toEqual(["false", "false", "true"]);
+    expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: true });
+
+    await user.click(choices[0] as HTMLElement);
+    expect(checked()).toEqual(["true", "false", "false"]);
+    expect(draft.fields.getState()).toMatchObject({ manager: false, projectManager: false });
+  } finally {
+    unsubscribe();
+  }
+  expect(transitions).toEqual([
+    { manager: true, projectManager: false },
+    { manager: true, projectManager: true },
+    { manager: false, projectManager: false },
+  ]);
+});
+
+test("supported non-ACP harnesses keep Manager scope while ACP hides and clears it", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", label: "Reviewer", kind: "acp" };
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [
+        { id: "evener", label: "Evener", kind: "evener" },
+        { id: "external", label: "External", kind: "external" },
+        acp,
+      ],
+    })),
+  );
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const panel = screen.getByTestId("spawn-advanced-options");
+  const draft = spawnDraftsStore.getState().current;
+  if (!draft) throw new Error("missing spawn draft");
+  const select = document.querySelector<HTMLSelectElement>("#spawn-harness");
+  if (!select) throw new Error("missing harness select");
+
+  const chooseProjectManager = async () => {
+    const managerRole = within(panel).getByTestId("spawn-manager-role");
+    const radios = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
+    expect(radios).toHaveLength(3);
+    await user.click(radios[2] as HTMLElement);
+    expect(draft.fields.getState()).toMatchObject({ manager: true, projectManager: true });
+  };
+
+  await chooseProjectManager();
+  await user.selectOptions(select, "external");
+  const externalManager = within(panel).getByTestId("spawn-manager-role");
+  expect(within(externalManager).queryByRole("switch")).toBeNull();
+  const externalRadios = within(within(externalManager).getByRole("radiogroup")).getAllByRole("radio");
+  expect(externalRadios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "false", "true"]);
+  expect(draft.fields.getState()).toMatchObject({
+    harness: "external",
+    manager: true,
+    projectManager: true,
+  });
+
+  await user.selectOptions(select, acp.id);
+  expect(within(panel).queryByTestId("spawn-manager-role")).toBeNull();
+  expect(within(panel).queryByRole("switch")).toBeNull();
+  expect(within(panel).queryByRole("radiogroup")).toBeNull();
+  expect(draft.fields.getState()).toMatchObject({ manager: false, projectManager: false });
+
+  await user.selectOptions(select, "evener");
+  const reopenedManager = within(panel).getByTestId("spawn-manager-role");
+  const reopenedRadios = within(within(reopenedManager).getByRole("radiogroup")).getAllByRole("radio");
+  expect(reopenedRadios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
 });
 
 test("session spawning Default omits the override and explicit Off sends false on thread/start", async () => {

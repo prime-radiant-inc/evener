@@ -192,12 +192,90 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 		return nil, err
 	}
 	if request.Scope != "" {
+		if view.ProjectManager {
+			return b.owner.watchProjectRoster(ctx, view), nil
+		}
 		return watchRoster(ctx, b.owner.rosterBroker(), view)
 	}
 	ref, err := appwire.ParseRef(request.Ref)
 	if err != nil {
 		return nil, appwire.InvalidParams(err.Error())
 	}
+	if !view.ProjectManager {
+		return b.watchTarget(ctx, view, request, ref)
+	}
+	if err := b.owner.checkManagerTarget(ctx, view, request.Ref); err != nil {
+		return nil, err
+	}
+	streamCtx, stop := context.WithCancel(ctx)
+	input, err := b.watchTarget(streamCtx, view, request, ref)
+	if err != nil {
+		stop()
+		return nil, err
+	}
+
+	// Keep this subscription alive while the target is unconfirmed. Retire
+	// just its upstream transport and buffered observations; a new transport
+	// starts with a current snapshot when the project is confirmed again.
+	updates := make(chan appwire.SessionWatchUpdate)
+	go func() {
+		defer close(updates)
+		defer func() { stop() }()
+		broker := b.owner.rosterBroker()
+		var pending appwire.SessionWatchUpdate
+		var deliver chan appwire.SessionWatchUpdate
+		for ctx.Err() == nil {
+			_, _, changed := broker.snapshot()
+			check, snapshotErr := b.owner.managerTargetFilter(ctx, view)
+			var allowed bool
+			if snapshotErr == nil {
+				var targetErr error
+				allowed, targetErr = check(request.Ref)
+				if targetErr != nil && b.owner.ownerConfirmsDeletion(ctx, request.Ref) {
+					return
+				}
+				if allowed && deliver != nil && pending.Metadata.Ref != request.Ref {
+					allowed, _ = check(pending.Metadata.Ref)
+				}
+			}
+			if !allowed {
+				stop()
+				input, deliver = nil, nil
+				pending = appwire.SessionWatchUpdate{}
+			} else if input == nil {
+				streamCtx, stop = context.WithCancel(ctx)
+				input, err = b.watchTarget(streamCtx, view, request, ref)
+				if err != nil {
+					stop()
+				}
+			}
+			read := input
+			if deliver != nil {
+				read = nil
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			case update, ok := <-read:
+				if !ok {
+					if b.owner.checkManagerTarget(ctx, view, request.Ref) == nil {
+						return
+					}
+					input = nil
+					stop()
+					continue
+				}
+				pending, deliver = update, updates
+			case deliver <- pending:
+				pending, deliver = appwire.SessionWatchUpdate{}, nil
+			}
+		}
+	}()
+	return updates, nil
+}
+
+func (b *boundSessionOperations) watchTarget(ctx context.Context, view appwire.ManagerView, request appwire.SessionWatchRequest, ref appwire.Ref) (<-chan appwire.SessionWatchUpdate, error) {
 	watchCtx, cancel := context.WithCancel(ctx)
 	transport, err := b.owner.server.NewInProcessTransport(watchCtx)
 	if err != nil {
@@ -216,13 +294,17 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 		cleanup()
 		return nil, err
 	}
-	if !current.Manager || current.Ref != view.Ref || current.InstanceID != view.InstanceID {
+	if current != view {
 		cleanup()
 		return nil, appwire.InvalidRequest("Manager caller changed during watch registration")
 	}
 	params := appwire.ThreadReadParams{Ref: ref.String(), Subscribe: true, IncludeTurns: request.Completion || sessionWatchSelected(request, "communicate")}
 	read, err := client.ThreadRead(watchCtx, params)
 	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err := b.owner.checkManagerTarget(watchCtx, view, read.Thread.Evener.Ref); err != nil {
 		cleanup()
 		return nil, err
 	}
@@ -257,13 +339,15 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 	updates := make(chan appwire.SessionWatchUpdate, 32)
 	initial := appwire.SessionWatchUpdate{Snapshot: &read, Metadata: appwire.SessionObservationMetadata{Ref: read.Thread.Evener.Ref, InstanceID: read.Thread.Evener.InstanceID, GenerationID: read.BootGeneration}}
 	updates <- initial
-	// Live notifications carry no identity of their own, so each one needs a
-	// manufactured entry ID. A plain counter is not an identity: the watcher
-	// dedups on instance/generation/entry/event and keeps that memory across a
-	// reconnect, so the first question after a rebind would be numbered the same
-	// as the first one before it and dropped as already seen. A per-subscription
-	// prefix keeps every manufactured ID distinct from every other subscription's,
-	// so a rebind can only repeat an ID it actually re-sends.
+	// Live notifications without pending details carry no identity of their own,
+	// so each one needs a manufactured entry ID. A plain counter is not an
+	// identity: the watcher dedups on instance/generation/entry/event and keeps
+	// that memory across a reconnect, so the first frame after a rebind would be
+	// numbered the same as the first one before it and dropped as already seen.
+	// A per-subscription prefix keeps every manufactured ID distinct from every
+	// other subscription's, so a rebind can only repeat an ID it actually
+	// re-sends. A question frame uses the pendingQuestionId the server stamped
+	// on its status frame so it shares the snapshot's question identity.
 	subscription, err := identifier.NewWatchGeneration()
 	if err != nil {
 		cleanup()
@@ -409,7 +493,7 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 					return
 				}
 				current, err := b.State(watchCtx)
-				if err != nil || !current.Manager || current.Ref != view.Ref || current.InstanceID != view.InstanceID {
+				if err != nil || current != view {
 					return
 				}
 				base := appwire.SessionObservationMetadata{Ref: ref.String(), InstanceID: read.Thread.Evener.InstanceID, GenerationID: read.BootGeneration}
@@ -462,7 +546,11 @@ func (b *boundSessionOperations) Watch(ctx context.Context, request appwire.Sess
 					if decoded && status.AskPending != nil && *status.AskPending && sessionWatchSelected(request, "question") {
 						notificationSeq++
 						question := base
-						question.EntryID = fmt.Sprintf("question-%s-%d", subscription, notificationSeq)
+						if status.PendingQuestionID != "" {
+							question.EntryID = status.PendingQuestionID
+						} else {
+							question.EntryID = fmt.Sprintf("question-%s-%d", subscription, notificationSeq)
+						}
 						question.CausalKnown = true
 						if !send(appwire.SessionWatchUpdate{Event: "question", Notification: &notification, Metadata: question}) {
 							return
@@ -500,12 +588,17 @@ func statusToldToWatcher(status appwire.ThreadStatusChangedParams) []byte {
 // statusInSnapshot is statusToldToWatcher of the status a read reports.
 func statusInSnapshot(read appwire.ThreadReadResponse) []byte {
 	thread := read.Thread.Evener
+	questionID := ""
+	if thread.AskPending && thread.PendingAsk != nil {
+		questionID = appwire.QuestionObservationEntryID(thread)
+	}
 	return statusToldToWatcher(appwire.ThreadStatusChangedParams{
-		Status:          read.Thread.Status,
-		FailedToolCalls: thread.FailedToolCalls,
-		AskPending:      &thread.AskPending,
-		AwaitingAnswer:  &thread.AwaitingAnswer,
-		ActiveTurnID:    thread.ActiveTurnID,
+		Status:            read.Thread.Status,
+		FailedToolCalls:   thread.FailedToolCalls,
+		AskPending:        &thread.AskPending,
+		AwaitingAnswer:    &thread.AwaitingAnswer,
+		ActiveTurnID:      thread.ActiveTurnID,
+		PendingQuestionID: questionID,
 	})
 }
 

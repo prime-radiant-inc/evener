@@ -81,12 +81,12 @@ struct IncomingShareTests {
             LaunchSetup(host: "workstation", cwd: "/other", model: nil, effort: "", accessMode: .readOnly))
         let draft = makeStore(hub, persistence: persistence)
         draft.setAccessMode(.restricted)
-        draft.setManager(true)
+        draft.setManagerChoice(.allProjects)
         try draft.acceptShare(id: UUID(), text: "", attachments: [file])
         let reopened = makeStore(hub, persistence: persistence)
         await reopened.open()
         #expect(reopened.source == LaunchHost.local && reopened.cwd.isEmpty)
-        #expect(reopened.accessMode == .restricted && reopened.manager)
+        #expect(reopened.accessMode == .restricted && reopened.manager && reopened.managerChoice == .allProjects)
         #expect(reopened.stagedAttachments.map(\.data) == [file.data])
     }
 

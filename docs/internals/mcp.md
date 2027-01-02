@@ -352,7 +352,7 @@ lists the file and flag order.
   against the original launch evidence. Unmatched entries lose
   access to process variables during expansion. A default can
   still work. Nested delegates carry the original evidence forward.
-  [Sandbox roots](../../agent/sandbox_infra.go) exclude automatic
+  [Sandbox roots](../../agent/sandbox_delegate.go) exclude automatic
   project declarations. They can't widen file access. Launch-authorized
   local servers keep network access. An unmatched project entry in
   a sandboxed delegate loses this exception. With networking off,

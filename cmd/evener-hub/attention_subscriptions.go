@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"sync"
@@ -48,7 +49,87 @@ type attentionBroker struct {
 	latest      map[string]appwire.AttentionEntry
 	identities  map[string]rosterIdentity
 	revision    uint64
+	changed     chan struct{}
 	subscribers map[*rosterSubscription]struct{}
+}
+
+// Publish replaces the entire map. Project checks can read this cut without
+// holding the broker lock while resolving navigation.
+func (b *attentionBroker) snapshot() (map[string]appwire.AttentionEntry, uint64, <-chan struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.changed == nil {
+		b.changed = make(chan struct{})
+	}
+	return b.latest, b.revision, b.changed
+}
+
+// Project membership may change while every attention fact stays the same.
+// Recheck on each publication, including republish, and replace the view when
+// a known row changes scope. Never turn loss of permission into a disappearance.
+func (o *sessionOperations) watchProjectRoster(ctx context.Context, view appwire.ManagerView) <-chan appwire.SessionWatchUpdate {
+	updates := make(chan appwire.SessionWatchUpdate)
+	go func() {
+		defer close(updates)
+		broker := o.rosterBroker()
+		sub := rosterSubscription{missingRefs: make(map[string]bool)}
+		var previous map[string]appwire.AttentionEntry
+		var output chan appwire.SessionWatchUpdate
+		for {
+			latest, revision, changed := broker.snapshot()
+			var update appwire.SessionRosterUpdate
+			if latest != nil {
+				allowed := o.managerTargets(ctx, view)
+				current := make(map[string]appwire.AttentionEntry)
+				refresh := previous == nil || output != nil
+				for id, entry := range latest {
+					if !allowed(entry.Ref) {
+						continue
+					}
+					current[id] = appwire.CloneAttentionEntry(entry)
+					if _, wasVisible := sub.baseline[id]; !wasVisible && previous[id].Ref == entry.Ref {
+						refresh = true
+					}
+				}
+				if !refresh {
+					for id, entry := range sub.baseline {
+						if visible, ok := current[id]; ok && visible.Ref == entry.Ref {
+							continue
+						}
+						if !allowed(entry.Ref) {
+							refresh = true
+							break
+						}
+					}
+				}
+				if !refresh {
+					update = sub.delta(revision, current)
+				}
+				if refresh || len(update.Events) > rosterBatchLimit {
+					clear(sub.missingRefs)
+					update = initialRosterUpdate(revision, current)
+				}
+				previous, sub.baseline = latest, current
+				if update.Initial || len(update.Events) > 0 {
+					output = updates
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+				continue
+			case output <- appwire.SessionWatchUpdate{Roster: &update}:
+				output = nil
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-changed:
+			}
+		}
+	}()
+	return updates
 }
 
 type rosterSubscription struct {
@@ -160,6 +241,10 @@ func (b *attentionBroker) Publish(entries map[string]appwire.AttentionEntry, ide
 		b.latest[id], b.identities[id] = appwire.CloneAttentionEntry(entry), ident
 	}
 	b.revision++
+	if b.changed != nil {
+		close(b.changed)
+		b.changed = nil
+	}
 	for sub := range b.subscribers {
 		current := b.filtered(sub)
 		if firstPublication {
@@ -171,41 +256,7 @@ func (b *attentionBroker) Publish(entries map[string]appwire.AttentionEntry, ide
 			}
 			continue
 		}
-		update := appwire.SessionRosterUpdate{Revision: b.revision}
-		currentRefs := make(map[string]bool, len(current))
-		for _, id := range sortedRosterIDs(current) {
-			entry := current[id]
-			currentRefs[entry.Ref] = true
-			delete(sub.missingRefs, entry.Ref)
-			previous, existed := sub.baseline[id]
-			kind := ""
-			switch {
-			case !existed || previous.RosterInstanceID != entry.RosterInstanceID:
-				kind = "new"
-			case entry.Level == "needs_you" && (previous.Level != entry.Level || previous.AskPending != entry.AskPending || previous.ApprovalPending != entry.ApprovalPending || previous.NeedsResponse != entry.NeedsResponse || previous.AwaitingAnswer != entry.AwaitingAnswer || previous.AskBootGeneration != entry.AskBootGeneration || previous.AskRevision != entry.AskRevision):
-				kind = "needs_you"
-			case entry.Level == "error" && previous.Level != entry.Level:
-				kind = "error"
-			}
-			if kind != "" {
-				update.Events = append(update.Events, appwire.RosterEvent{AttentionEntry: entry, Kind: kind})
-			}
-		}
-		for _, id := range sortedRosterIDs(sub.baseline) {
-			// Clear replaces the session ID without removing its workspace ref.
-			if _, ok := current[id]; !ok && !currentRefs[sub.baseline[id].Ref] {
-				entry := sub.baseline[id]
-				if !sub.missingRefs[entry.Ref] {
-					// Clear can leave one attention tick without a live entry.
-					// Keep it in the effective baseline until absence is confirmed.
-					sub.missingRefs[entry.Ref] = true
-					current[id] = entry
-					continue
-				}
-				delete(sub.missingRefs, entry.Ref)
-				update.Events = append(update.Events, appwire.RosterEvent{AttentionEntry: sub.baseline[id], Kind: "disappeared"})
-			}
-		}
+		update := sub.delta(b.revision, current)
 		changed := !maps.EqualFunc(sub.baseline, current, func(a, b appwire.AttentionEntry) bool {
 			// A refreshed derivation moment does not invalidate pending deltas.
 			a.PublishedAt = b.PublishedAt
@@ -259,4 +310,43 @@ func (b *attentionBroker) Publish(entries map[string]appwire.AttentionEntry, ide
 			}
 		}
 	}
+}
+
+func (sub *rosterSubscription) delta(revision uint64, current map[string]appwire.AttentionEntry) appwire.SessionRosterUpdate {
+	update := appwire.SessionRosterUpdate{Revision: revision}
+	currentRefs := make(map[string]bool, len(current))
+	for _, id := range sortedRosterIDs(current) {
+		entry := current[id]
+		currentRefs[entry.Ref] = true
+		delete(sub.missingRefs, entry.Ref)
+		previous, existed := sub.baseline[id]
+		kind := ""
+		switch {
+		case !existed || previous.RosterInstanceID != entry.RosterInstanceID:
+			kind = "new"
+		case entry.Level == "needs_you" && (previous.Level != entry.Level || previous.AskPending != entry.AskPending || previous.ApprovalPending != entry.ApprovalPending || previous.NeedsResponse != entry.NeedsResponse || previous.AwaitingAnswer != entry.AwaitingAnswer || previous.AskBootGeneration != entry.AskBootGeneration || previous.AskRevision != entry.AskRevision):
+			kind = "needs_you"
+		case entry.Level == "error" && previous.Level != entry.Level:
+			kind = "error"
+		}
+		if kind != "" {
+			update.Events = append(update.Events, appwire.RosterEvent{AttentionEntry: entry, Kind: kind})
+		}
+	}
+	for _, id := range sortedRosterIDs(sub.baseline) {
+		// Clear replaces the session ID without removing its workspace ref.
+		if _, ok := current[id]; !ok && !currentRefs[sub.baseline[id].Ref] {
+			entry := sub.baseline[id]
+			if !sub.missingRefs[entry.Ref] {
+				// Clear can leave one attention tick without a live entry.
+				// Keep it in the effective baseline until absence is confirmed.
+				sub.missingRefs[entry.Ref] = true
+				current[id] = entry
+				continue
+			}
+			delete(sub.missingRefs, entry.Ref)
+			update.Events = append(update.Events, appwire.RosterEvent{AttentionEntry: sub.baseline[id], Kind: "disappeared"})
+		}
+	}
+	return update
 }

@@ -107,9 +107,11 @@ type navigationBuildInputs struct {
 	LiveEntries  []hubcore.LiveEntry
 	// SessionProjects maps each session to the project the tree files it under,
 	// the identity a listing or a send keys the session by.
-	SessionProjects  map[string]identifier.Project
-	Sources          []hubapi.Source
-	AttentionSummary hubapi.AttentionSummary
+	SessionProjects map[string]identifier.Project
+	// OrdinarySubagents confirms the role of children omitted from the tree.
+	OrdinarySubagents map[string]bool
+	Sources           []hubapi.Source
+	AttentionSummary  hubapi.AttentionSummary
 
 	// These maps are decorations captured with Tree. IDs may be a node ID or its
 	// canonical ref; projection checks both without consulting a live roster.
@@ -141,6 +143,9 @@ type navigationProjection struct {
 	projects      map[string]hubcore.TreeProject
 	catalogs      map[navigationResourceKind][]hubcore.TreeProject
 	locations     map[string]hubapi.NavigationSessionLocation
+	// After Clear, the location follows the workspace ref while recorded
+	// projects follow the answering session. Either ref can address that row.
+	clearHolders map[string]navigationClearHolder
 	// alias, when set on a per-request copy, is the location served for a ref
 	// that is not an indexed row. See NavigationService.aliasProjectionLocked.
 	alias *hubapi.NavigationSessionLocation
@@ -235,6 +240,7 @@ func buildNavigationProjection(ctx context.Context, inputs navigationBuildInputs
 	if err := navigationJSONWithin(p.manifest, maxNavigationManifestBytes); err != nil {
 		return navigationProjection{}, fmt.Errorf("navigation manifest: %w", err)
 	}
+	p.clearHolders = make(map[string]navigationClearHolder)
 	if err := p.indexLocationsContext(ctx); err != nil {
 		return navigationProjection{}, err
 	}
@@ -249,6 +255,7 @@ func cloneNavigationInputs(ctx context.Context, in navigationBuildInputs) (navig
 	out.Sources = append([]hubapi.Source(nil), in.Sources...)
 	out.LiveEntries = cloneNavigationLiveEntries(in.LiveEntries)
 	out.SessionProjects = maps.Clone(in.SessionProjects)
+	out.OrdinarySubagents = maps.Clone(in.OrdinarySubagents)
 	cloneBool := func(values map[string]bool) (map[string]bool, error) {
 		result := make(map[string]bool, len(values))
 		for key, value := range values {
@@ -1772,6 +1779,11 @@ type navigationLocationAt struct {
 	tier       string
 }
 
+type navigationClearHolder struct {
+	workspace string
+	session   appwire.Ref
+}
+
 func (p navigationProjection) indexLocationNodeContext(ctx context.Context, node, root hubcore.TreeNode, at navigationLocationAt, topLevel bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -1785,6 +1797,13 @@ func (p navigationProjection) indexLocationNodeContext(ctx context.Context, node
 		return err
 	}
 	if _, exists := p.locations[ref.String()]; !exists {
+		if node.Ref != "" {
+			if session, err := navigationRef(node.ID); err == nil && session.SourceID == ref.SourceID && session != ref {
+				holder := navigationClearHolder{workspace: ref.String(), session: session}
+				p.clearHolders[ref.String()] = holder
+				p.clearHolders[session.String()] = holder
+			}
+		}
 		// Deep links carry only the selected session's compact summary.
 		summary := navigationProjector{projection: p}.projectShallow(node)
 		p.locations[ref.String()] = hubapi.NavigationSessionLocation{GenerationID: p.inputs.GenerationID, Revision: p.inputs.Revision, Ref: ref.String(), TopLevelRef: rootRef.String(), Catalog: string(at.catalog), ProjectKey: at.projectKey, TopLevel: topLevel, Tier: at.tier, PinSectionID: p.pinSectionIDFor(ref), Session: &summary}
@@ -1931,6 +1950,7 @@ func (p navigationProjector) projectShallow(node hubcore.TreeNode) hubapi.Naviga
 		State:             node.State,
 		Kind:              node.Kind,
 		Manager:           node.Manager,
+		ProjectManager:    node.ProjectManager,
 		Branch:            truncateNavigationRunes(node.Branch, maxNavigationLabelRunes),
 		Favorite:          !pinned && p.projection.sessionFavorite(node.ID, ref.String()),
 		Rename:            p.projection.renameable(node.ID, ref.String()),

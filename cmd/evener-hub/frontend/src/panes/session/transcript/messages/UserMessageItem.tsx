@@ -23,6 +23,7 @@ import { threadsStore } from "../../../../stores/threads";
 import { IconButton, SpeakerAvatar, type SpeakerAvatarSpeaker, Tooltip, useToasts } from "../../../../widgets";
 import { ICON_STROKE } from "../../../../widgets/internal/iconStroke";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { sessionManagerLabel } from "../../chrome/SessionAboutParts";
 import { readDraft, writeDraft } from "../../composer/draft";
 import { useBodyHydration } from "../bodyHydration";
 import { FileAttachmentList } from "../flow/FileAttachmentList";
@@ -162,7 +163,8 @@ export function UserMessageView({
   let sender: ReactNode = name;
   if (item.actor?.kind === "manager") {
     const ref = item.actor.managerRef?.trim();
-    sender = ref ? <SessionRefLink sessionRef={ref} label={`Manager · ${ref}`} /> : "Manager";
+    const role = sessionManagerLabel(item.actor.projectManager ? "project" : "global");
+    sender = ref ? <SessionRefLink sessionRef={ref} label={`${role} · ${ref}`} /> : role;
   }
   let body: ReactNode = null;
   if (!markdown) body = <div className={CLASS.text}>{item.text}</div>;

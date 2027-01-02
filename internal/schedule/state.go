@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
@@ -50,19 +51,24 @@ type JobState struct {
 	Notices       []Notice        `json:"notices,omitempty"`
 }
 
-// PendingAttempt is a due scheduled slot waiting inside grace for a transient
-// target condition (a pending ask, an interrupt fence, or an unavailable
-// target) before it is either delivered or finally blocked.
+// PendingAttempt holds a waiting scheduled slot or a start whose outcome is
+// not yet known. Manual starts can be reconciled but never retried by cron.
 type PendingAttempt struct {
 	RunID             string    `json:"run_id"`
 	Slot              time.Time `json:"slot,omitzero"`
+	Manual            bool      `json:"manual,omitempty"`
 	Reason            string    `json:"reason,omitempty"`
 	StartedAt         time.Time `json:"started_at,omitzero"`
 	InterruptedTurnID string    `json:"interrupted_turn_id,omitempty"`
 	Ref               string    `json:"ref,omitempty"`
 	SessionID         string    `json:"session_id,omitempty"`
+	InstanceID        string    `json:"instance_id,omitempty"`
 	StartMutationID   string    `json:"start_mutation_id,omitempty"`
+	StickyRevision    string    `json:"sticky_revision,omitempty"`
 	Error             string    `json:"error,omitempty"`
+	// The attempt keeps its restriction across definition edits. CWD identifies a launch without a ref.
+	Project *appwire.SessionCallerScope `json:"project,omitempty"`
+	CWD     string                      `json:"cwd,omitempty"`
 }
 
 // Notice records one always-on outcome notification for a scheduled fire.
@@ -77,6 +83,9 @@ type Notice struct {
 	Ref    string    `json:"ref,omitempty"`
 	TurnID string    `json:"turn_id,omitempty"`
 	Error  string    `json:"error,omitempty"`
+	// Notices can outlive their corresponding run in bounded history.
+	Project *appwire.SessionCallerScope `json:"project,omitempty"`
+	CWD     string                      `json:"cwd,omitempty"`
 }
 
 // Run records one scheduled or manual execution attempt.
@@ -93,6 +102,9 @@ type Run struct {
 	StartedAt  time.Time `json:"started_at,omitzero"`
 	EndedAt    time.Time `json:"ended_at,omitzero"`
 	Error      string    `json:"error,omitempty"`
+	// A manual run can be restricted even on an unrestricted definition.
+	Project *appwire.SessionCallerScope `json:"project,omitempty"`
+	CWD     string                      `json:"cwd,omitempty"`
 }
 
 type stateEnvelope struct {

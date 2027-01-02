@@ -11,11 +11,12 @@ import (
 
 // ManagerView names the selected thread exactly as thread/read does, carrying
 // the session's own start-time Manager property as its daemon projects it.
-// There is no hub-side setting: Manager is the whole truth.
+// ProjectManager restricts that authority. Neither bit is a hub-side setting.
 type ManagerView struct {
-	Ref        string `json:"ref"`
-	InstanceID string `json:"instanceId"`
-	Manager    bool   `json:"manager,omitempty"`
+	Ref            string `json:"ref"`
+	InstanceID     string `json:"instanceId"`
+	Manager        bool   `json:"manager,omitempty"`
+	ProjectManager bool   `json:"projectManager,omitempty"`
 }
 
 const (
@@ -53,13 +54,14 @@ type SessionToolsPeerResponse struct {
 }
 
 // SessionToolsInput carries one qualified mutation on the identified bridge.
-// The sending hub admits its local Manager and supplies CallerRef. The receiver
+// The sending hub admits its local Manager and supplies its ref and scope. The receiver
 // qualifies that local ref with the connection's peer identity before recording
 // attribution. Method is restricted to fixed input methods.
 type SessionToolsInput struct {
-	CallerRef string          `json:"callerRef"`
-	Method    string          `json:"method"`
-	Params    json.RawMessage `json:"params"`
+	CallerRef      string          `json:"callerRef"`
+	ProjectManager bool            `json:"projectManager,omitempty"`
+	Method         string          `json:"method"`
+	Params         json.RawMessage `json:"params"`
 }
 
 // SessionPeerSigner proves that two bridges in opposite directions belong to
@@ -87,6 +89,7 @@ type SessionBinding struct {
 type SessionActor struct {
 	Kind           string `json:"kind"`
 	ManagerRef     string `json:"managerRef,omitempty"`
+	ProjectManager bool   `json:"projectManager,omitempty"`
 	AgentRef       string `json:"agentRef,omitempty"`
 	AgentSessionID string `json:"agentSessionId,omitempty"`
 }
@@ -123,6 +126,8 @@ type SessionOperationRequest struct {
 	Message   *SessionMessageRequest  `json:"message,omitempty"`
 	Spawn     *SessionSpawnRequest    `json:"spawn,omitempty"`
 	Projects  *ProjectRosterParams    `json:"projects,omitempty"`
+	// WatchTargets rechecks queued observations on the bound runtime connection.
+	WatchTargets []string `json:"watchTargets,omitempty"`
 }
 
 // SessionSpawnRequest starts an independent top-level session from a task.
@@ -153,13 +158,23 @@ func (r SessionOperationRequest) Validate() error {
 		return InvalidParams("actor metadata is not a tool argument")
 	}
 	count := 0
-	for _, present := range []bool{r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil, r.Spawn != nil, r.Projects != nil} {
+	for _, present := range []bool{r.WatchTargets != nil, r.Discover != nil, r.Read != nil, r.Turns != nil, r.Fetch != nil, r.Activity != nil, r.Tasks != nil, r.Job != nil, r.JobOutput != nil, r.Models != nil, r.Create != nil, r.Start != nil, r.Queue != nil, r.Steer != nil, r.Control != nil, r.Stop != nil, r.Schedule != nil, r.Peers != nil, r.Message != nil, r.Spawn != nil, r.Projects != nil} {
 		if present {
 			count++
 		}
 	}
 	if count != 1 {
 		return InvalidParams("exactly one session operation is required")
+	}
+	if r.WatchTargets != nil {
+		if len(r.WatchTargets) == 0 {
+			return InvalidParams("watch targets are required")
+		}
+		for _, ref := range r.WatchTargets {
+			if _, err := ParseRef(ref); err != nil {
+				return InvalidParams(err.Error())
+			}
+		}
 	}
 	if r.Create != nil && len(r.Create.Input) != 0 {
 		return InvalidParams("Manager creation must start an empty session")
@@ -332,6 +347,8 @@ type SessionOperationResponse struct {
 	Message   *SessionMessageResponse         `json:"message,omitempty"`
 	Projects  *ProjectRosterResponse          `json:"projects,omitempty"`
 	FollowUps []SessionStatusFollowUp         `json:"followUps,omitempty"`
+	// WatchTargets contains only refs the caller can still observe.
+	WatchTargets []string `json:"watchTargets,omitempty"`
 }
 
 // ProjectRosterParams asks a hub for its own projects and running sessions.

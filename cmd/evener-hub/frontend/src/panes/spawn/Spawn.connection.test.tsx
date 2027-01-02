@@ -1264,9 +1264,10 @@ test("credential changes reload the cached model catalog and re-enter setup afte
 });
 
 test.each([
-  { name: "left off", choose: false },
-  { name: "chosen", choose: true },
-])("Start as Manager reaches the wire only when chosen ($name)", async ({ choose }) => {
+  { name: "off", choose: "off" },
+  { name: "all projects", choose: "all" },
+  { name: "this project only", choose: "project" },
+] as const)("Manager setup and scope reach the wire only when chosen ($name)", async ({ choose }) => {
   const user = setupUser();
   const client = teamConnectClient({
     effective: {},
@@ -1279,21 +1280,66 @@ test.each([
   await openTeamProvider(user);
   await saveAndCheckProvider();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(screen.getByText("Advanced"));
-  const toggle = await screen.findByRole("switch", { name: "Start as Manager" });
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
-  if (choose) {
-    await user.click(toggle);
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const panel = screen.getByTestId("spawn-advanced-options");
+  const managerRole = await within(panel).findByTestId("spawn-manager-role");
+  expect(within(managerRole).queryByRole("switch")).toBeNull();
+  const radios = within(within(managerRole).getByRole("radiogroup")).getAllByRole("radio");
+  expect(radios).toHaveLength(3);
+  expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+  const target = choose === "off" ? 0 : choose === "all" ? 1 : 2;
+  if (choose !== "off") {
+    await user.click(radios[target] as HTMLElement);
+    expect(radios.map((radio) => radio.getAttribute("aria-checked"))).toEqual(
+      ["true", "false", "false"].map((_, index) => (index === target ? "true" : "false")),
+    );
   }
   // The launch draft owns the choice, so a pane remount mid-edit keeps it.
-  expect(spawnDraftsStore.getState().current?.fields.getState().manager).toBe(choose);
+  expect(spawnDraftsStore.getState().current?.fields.getState()).toMatchObject({
+    manager: choose !== "off",
+    projectManager: choose === "project",
+  });
 
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   const params = client.calls.find((call) => call.method === "thread/start")?.params as Record<string, unknown>;
-  expect(params.manager).toBe(choose ? true : undefined);
-  expect("manager" in params).toBe(choose);
+  expect(params.manager).toBe(choose === "off" ? undefined : true);
+  expect("manager" in params).toBe(choose !== "off");
+  expect(params.projectManager).toBe(choose === "project" ? true : undefined);
+  expect("projectManager" in params).toBe(choose === "project");
+});
+
+test("an unsupported harness never sends Manager flags from a stale draft", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", label: "Reviewer", kind: "acp" };
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", label: "Evener", kind: "evener" }, acp],
+    })),
+  );
+  renderSpawn(fake);
+  await settled();
+  await setWorkingDir(user, "/tmp/unsupported-manager-scope");
+  await fillPrompt(user, "ordinary work");
+  const draft = spawnDraftsStore.getState().current;
+  if (!draft) throw new Error("missing spawn draft");
+  await act(async () => {
+    draft.fields.setState({ harness: acp.id, harnessChosen: true, manager: true, projectManager: true });
+  });
+  await waitFor(() =>
+    expect(draft.fields.getState()).toMatchObject({ harness: acp.id, manager: false, projectManager: false }),
+  );
+  await user.click(screen.getByTestId("spawn-advanced-summary"));
+  const panel = screen.getByTestId("spawn-advanced-options");
+  expect(within(panel).queryByTestId("spawn-manager-role")).toBeNull();
+  expect(within(panel).queryByRole("switch")).toBeNull();
+  expect(within(panel).queryByRole("radiogroup")).toBeNull();
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  const params = fake.calls.find((call) => call.method === "thread/start")?.params as Record<string, unknown>;
+  expect("manager" in params).toBe(false);
+  expect("projectManager" in params).toBe(false);
 });
 
 test("remounting Spawn on an established connection keeps provider status ready and never mounts a loader", async () => {

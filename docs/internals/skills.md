@@ -797,7 +797,7 @@ assignment in history. If expansion changes the text, the check in
 `delegateInputWasPreseeded` misses and the child can append a second
 user turn. Introduce literal slash examples with prose.
 
-[`expandSlashCommand`](../../agent/session_slash_command.go) trims
+[`expandSlashCommand`](../../agent/session_skills.go) trims
 outer whitespace, skips whitespace after the slash, and splits at
 the next Unicode whitespace. [`ResolveCommand`](../../agent/plugin/commands.go)
 tries an exact key first. A bare project or user key therefore beats

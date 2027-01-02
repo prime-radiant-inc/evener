@@ -386,6 +386,7 @@ func ProbeResultFromThread(root appwire.Thread) ProbeResult {
 		PendingAsk:          root.Evener.AskPending,
 		AwaitingAnswer:      root.Evener.AwaitingAnswer,
 		Manager:             root.Evener.Manager,
+		ProjectManager:      root.Evener.ProjectManager,
 		PendingEscalation:   len(root.Evener.PendingEscalations) > 0 || len(root.Evener.PendingACPPermissions) > 0 || waitingOnApproval,
 		PendingEscalations:  root.Evener.PendingEscalations,
 		PendingQuestion:     root.Evener.PendingQuestion,
@@ -424,6 +425,7 @@ func LiveEntryThreadFacts(in LiveEntry, r ProbeResult) LiveEntry {
 	in.PendingAsk = r.PendingAsk
 	in.AwaitingAnswer = r.AwaitingAnswer
 	in.Manager = r.Manager
+	in.ProjectManager = r.ProjectManager
 	in.PendingEscalation = r.PendingEscalation
 	in.PendingEscalations = r.PendingEscalations
 	in.PendingQuestion = r.PendingQuestion

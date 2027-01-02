@@ -151,6 +151,9 @@ extension DemoWorld {
             }
         }
         guard params.cwd.hasPrefix("/") else { throw DemoWireError.invalidParams("cwd: absolute path required") }
+        guard !params.projectManager || params.manager else {
+            throw DemoWireError.invalidParams("projectManager requires manager")
+        }
         var fingerprintParams = params
         fingerprintParams.clientMutationId = ""
         fingerprintParams.source = ""
@@ -175,6 +178,7 @@ extension DemoWorld {
         let session = DemoSession(id: id, title: Self.title(for: text), project: project, model: model,
                                   status: .idle, createdAt: nowMs)
         session.manager = params.manager
+        session.projectManager = params.projectManager
         session.enabledPlugins = params.launchOverrides?.enabledPlugins
         sessions[id] = session
         if !key.isEmpty { threadStarts[key] = (fingerprint, id) }

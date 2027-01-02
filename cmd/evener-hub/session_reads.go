@@ -38,7 +38,7 @@ const discoveryRosterLimit = 1 << 20
 // so one big roster still answers a page and a cursor.
 const discoveryDefaultPageSize = 100
 
-func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadListParams) (appwire.SessionDiscovery, error) {
+func (o *sessionOperations) discover(ctx context.Context, caller appwire.ManagerView, params appwire.ThreadListParams) (appwire.SessionDiscovery, error) {
 	builtAtTime := time.Now()
 	builtAt := builtAtTime.UnixMilli()
 	ctx = appsource.WithThreadListBuiltAt(ctx, builtAtTime)
@@ -56,6 +56,12 @@ func (o *sessionOperations) discover(ctx context.Context, params appwire.ThreadL
 		if sourceStates[sourceID] == "" {
 			return appwire.SessionDiscovery{}, appwire.SessionUnavailable("source unavailable: " + sourceID)
 		}
+	}
+	if caller.ProjectManager {
+		allowed := o.managerTargets(ctx, caller)
+		threads.Data = slices.DeleteFunc(threads.Data, func(row appwire.Thread) bool {
+			return row.Evener.Manager || !allowed(discoveryThreadRef(row))
+		})
 	}
 	o.rosterBroker().enrichDiscovery(threads.Data)
 	threads.Data = sortDiscoveryThreads(threads.Data)
@@ -651,6 +657,113 @@ func resolveCompatibilityTurnWindow(turns []appwire.Turn, window *appwire.Thread
 }
 
 func (o *sessionOperations) activity(ctx context.Context, p appwire.SessionActivityRequest) (appwire.SessionActivityResponse, error) {
+	allowed := projectTargets(ctx)
+	if allowed == nil {
+		return o.readActivityPage(ctx, p)
+	}
+	ref, err := appwire.ParseRef(p.Ref)
+	if err != nil {
+		return appwire.SessionActivityResponse{}, err
+	}
+	allowedID := func(id string) bool {
+		return allowed(appwire.Ref{SourceID: ref.SourceID, ThreadID: id}.String())
+	}
+	hiddenIssue := func(issue appwire.SessionActivityIssue) bool { return !allowed(issue.Ref) }
+	limit := min(cmp.Or(p.Limit, 50), 200)
+	p.Limit = limit
+	var jobs []appwire.JobActivityJob
+	var watches []appwire.SessionWatch
+	var delegates []appwire.SessionDelegate
+	var full appwire.SessionActivityResponse
+	for {
+		result, err := o.readActivityPage(ctx, p)
+		if err != nil {
+			return appwire.SessionActivityResponse{}, err
+		}
+		var info *appwire.SessionActivityContext
+		var page *appwire.SessionActivityPage
+		switch {
+		case result.Summary != nil:
+			v := result.Summary
+			info = &v.Context
+			v.Issues = slices.DeleteFunc(v.Issues, hiddenIssue)
+			// Only direct job counts exclude other owners. Even session watches
+			// can be held by children. Keep unproven totals unknown rather than
+			// scanning activity journals to answer a summary request.
+			v.Delegates, v.Watches = appwire.SessionActivityCounts{}, appwire.SessionActivityCounts{}
+			v.ActiveDelegatePrefix, v.RefreshPending = nil, false
+			if v.Scope != appwire.SessionActivityScopeSession {
+				v.Jobs = appwire.SessionActivityCounts{}
+			}
+		case result.Jobs != nil:
+			v := result.Jobs
+			info, page = &v.Context, &v.Page
+			for _, job := range v.Jobs {
+				if managerJobAllowed(allowed, p.Ref, job) {
+					jobs = append(jobs, job)
+				}
+			}
+			v.Jobs = jobs
+		case result.Watches != nil:
+			v := result.Watches
+			info, page = &v.Context, &v.Page
+			for _, watch := range v.Watches {
+				if allowed(watch.OwnerRef) && allowed(watch.SourceRef) && allowed(watch.ReceiverRef) {
+					watches = append(watches, watch)
+				}
+			}
+			v.Watches = watches
+		case result.Delegates != nil:
+			v := result.Delegates
+			info, page = &v.Context, &v.Page
+			for _, d := range v.Delegates {
+				if !allowed(d.OwnerRef) || !allowed(d.ChildRef) {
+					continue
+				}
+				if !allowed(d.RootRef) {
+					d.RootRef, d.ParentDelegateID = "", ""
+				}
+				d.DrainHeldBySubagents, d.RunningSubagentCount = false, 0
+				delegates = append(delegates, d)
+			}
+			v.Delegates = delegates
+		}
+		if !allowed(info.Ref) || !allowedID(info.SessionID) {
+			return appwire.SessionActivityResponse{}, appwire.InvalidRequest("activity session is not confirmed in this project")
+		}
+		if !allowed(info.RootRef) || info.ParentRef != "" && !allowed(info.ParentRef) || slices.ContainsFunc(info.Ancestors, func(a appwire.SessionActivityAncestor) bool {
+			return !allowed(a.Ref) || !allowedID(a.SessionID)
+		}) {
+			info.RootRef, info.ParentRef, info.DelegateID, info.DelegateName = "", "", "", ""
+			info.Ancestors, info.AncestryKnown = nil, false
+		}
+		if page == nil {
+			return result, nil
+		}
+		if len(page.Issues) != 0 {
+			page.Issues = slices.DeleteFunc(page.Issues, hiddenIssue)
+			page.Complete = len(page.Issues) == 0 && page.NextCursor == ""
+		}
+		// Source cursors encode the last row's identity. Fill only the remaining
+		// slots, then look ahead so a hidden tail never yields a continuation.
+		n := len(jobs) + len(watches) + len(delegates)
+		if n > limit {
+			return full, nil
+		}
+		if page.NextCursor == "" {
+			return result, nil
+		}
+		if page.NextCursor == p.Cursor {
+			return appwire.SessionActivityResponse{}, appwire.SessionActivityCursorStale()
+		}
+		if n == limit && p.Limit != 0 {
+			full = result
+		}
+		p.Cursor, p.Limit = page.NextCursor, limit-n
+	}
+}
+
+func (o *sessionOperations) readActivityPage(ctx context.Context, p appwire.SessionActivityRequest) (appwire.SessionActivityResponse, error) {
 	var result appwire.SessionActivityResponse
 	switch p.Resource {
 	case appwire.SessionActivityResourceSummary:

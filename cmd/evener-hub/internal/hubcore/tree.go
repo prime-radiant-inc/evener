@@ -467,7 +467,8 @@ type TreeNode struct {
 	// a live session's from its daemon's probe, an ended one's from its meta,
 	// so every row of one session agrees. A fresh root and a fork start with
 	// false; Clear preserves the bit on the replacement session.
-	Manager bool
+	Manager        bool
+	ProjectManager bool
 	// Tasks is this session's own task-list progress, carried from its live
 	// entry; nil for a session with no live entry, which includes every
 	// in-process child.

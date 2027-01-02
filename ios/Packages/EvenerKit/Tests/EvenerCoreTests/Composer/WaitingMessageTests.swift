@@ -326,7 +326,7 @@ struct WaitingMessageTests {
 
     @Test func steerNowPromotesTheMessageWhereItSitsNow() throws {
         let (composer, runtime) = try makeComposer()
-        let sender = SessionActor(kind: "manager", managerRef: "studio:release")
+        let sender = SessionActor(kind: "manager", managerRef: "studio:release", projectManager: true)
         source.thread?.queue?.actors = [SessionActor(kind: "human"), sender]
         let row = rows[1]
         // The entry ahead of it left the queue after the row was drawn, and
@@ -348,10 +348,12 @@ struct WaitingMessageTests {
         source.thread = working(queue: ["entry-3": "third"])
         let pending = PendingRows(queue: source.thread?.queue, statusType: "active", pending: composer.pendingInputs)
         #expect(pending.shown.map(\.managerRef) == [nil, sender.managerRef])
+        #expect(pending.shown.last?.actor == sender)
         var promotion = PendingMutation(clientMutationId: record.clientMutationId,
             method: "turn/promoteQueuedAsSteer", queueEntryIds: ["entry-2"])
         let unnamed = PendingRows(queue: nil, statusType: "active", pending: composer.pendingInputs, projected: [promotion])
         #expect(unnamed.shown.map(\.managerRef) == [sender.managerRef])
+        #expect(unnamed.shown.first?.actor == sender)
         promotion.actor = SessionActor(kind: "human")
         let settled = PendingRows(queue: nil, statusType: "active", pending: composer.pendingInputs, projected: [promotion])
         #expect(settled.shown.map(\.managerRef) == [nil])

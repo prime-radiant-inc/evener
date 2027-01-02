@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
@@ -11,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -502,6 +504,7 @@ func (s *Session) metaWithNotes(human, agentNote string, urls []schema.SessionUR
 		CheapModel:               s.profile.CheapModelRefString(),
 		VisionModel:              s.cfg.VisionModel,
 		Manager:                  s.cfg.Manager,
+		ProjectManager:           s.cfg.ProjectManager,
 		Config:                   s.cfg.toSnapshot(),
 		EnvInfo:                  s.envInfo,
 		CreatedAt:                s.createdAt,
@@ -847,6 +850,33 @@ func (s *Session) armAwaitingAtSettle() {
 	if s.questions.HasPendingAskOrAnswer() && s.state == SessionIdle && !s.closingOrClosedLocked() {
 		s.state = SessionAwaiting
 	}
+}
+
+// tracedRWMutex reports shared and exclusive holds separately. Its zero
+// value has the locking behavior of a sync.RWMutex.
+type tracedRWMutex struct {
+	mu sync.RWMutex
+	locktrace.Identity
+}
+
+func (l *tracedRWMutex) Lock() {
+	l.mu.Lock()
+	l.Acquired(locktrace.Write, l)
+}
+
+func (l *tracedRWMutex) Unlock() {
+	l.Released(locktrace.Write, l)
+	l.mu.Unlock()
+}
+
+func (l *tracedRWMutex) RLock() {
+	l.mu.RLock()
+	l.Acquired(locktrace.Read, l)
+}
+
+func (l *tracedRWMutex) RUnlock() {
+	l.Released(locktrace.Read, l)
+	l.mu.RUnlock()
 }
 
 // A live parent, a restored delegate flag, or a tools-only child

@@ -59,6 +59,12 @@ func TestManagerApprovalClosedAction(t *testing.T) {
 // Both sockets are real: the manager's authenticated binding invokes the hub,
 // which relays through the worker's own AppWire runtime and mutation journal.
 func TestManagerInputRealHubRuntimePersistsCallerNotTarget(t *testing.T) {
+	t.Run("global", func(t *testing.T) { checkManagerInput(t, false) })
+	t.Run("project", func(t *testing.T) { checkManagerInput(t, true) })
+}
+
+func checkManagerInput(t *testing.T, project bool) {
+	t.Helper()
 	// TRIPWIRE: socket handshakes and durable mutation admission normally take milliseconds.
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
@@ -119,19 +125,21 @@ func TestManagerInputRealHubRuntimePersistsCallerNotTarget(t *testing.T) {
 	defer workerHTTP.Close()
 
 	entries := []appsource.LocalDaemonEntry{
-		{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: managerHTTP.URL, SourceID: "local", ThreadID: managerID, SessionID: managerID, WorkspaceRef: managerRef, InstanceID: managerID, HubToken: "test-token"}, SessionID: managerID, Manager: true},
-		{Entry: rendezvous.Entry{Protocol: appwire.ProtocolVersion, Endpoint: workerHTTP.URL, SourceID: "local", ThreadID: worker.ID(), SessionID: worker.ID(), WorkspaceRef: workerRef, InstanceID: worker.ID(), HubToken: "test-token", WorkingDir: workDir, StateDir: stateDir}, SessionID: worker.ID()},
+		{Entry: rendezvous.Entry{PID: 1, Protocol: appwire.ProtocolVersion, Endpoint: managerHTTP.URL, SourceID: "local", ThreadID: managerID, SessionID: managerID, WorkspaceRef: managerRef, InstanceID: managerID, HubToken: "test-token", WorkingDir: workDir}, SessionID: managerID, Manager: true, ProjectManager: project},
+		{Entry: rendezvous.Entry{PID: 2, Protocol: appwire.ProtocolVersion, Endpoint: workerHTTP.URL, SourceID: "local", ThreadID: worker.ID(), SessionID: worker.ID(), WorkspaceRef: workerRef, InstanceID: worker.ID(), HubToken: "test-token", WorkingDir: workDir, StateDir: stateDir}, SessionID: worker.ID()},
 	}
 	source := appsource.NewLocalDaemonSourceWithEntries("local", func() []appsource.LocalDaemonEntry { return entries }, workerHTTP.Client())
 	sources := appsource.NewRegistry()
 	sources.Add(source)
-	cfg := testWebConfig(t, hubcore.WebConfig{
-		HubID: "hub-test",
-		Roster: hubcore.NewRosterWithEntries(
-			hubcore.LiveEntry{Entry: entries[0].Entry, SessionID: managerID, Status: "active"},
-			hubcore.LiveEntry{Entry: entries[1].Entry, SessionID: worker.ID(), Status: "active"},
-		),
-	})
+	cfg := testWebConfig(t, hubcore.WebConfig{HubID: "hub-test"})
+	home, err := threadProjectResolver(cfg)(workDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Roster = hubcore.NewRosterWithEntries(
+		hubcore.LiveEntry{Entry: entries[0].Entry, SessionID: managerID, Project: home, Status: "active", Manager: true, ProjectManager: project},
+		hubcore.LiveEntry{Entry: entries[1].Entry, SessionID: worker.ID(), Project: home, Status: "active"},
+	)
 	web := NewWebServer(cfg)
 	_ = newHubAppServerWithNavigation(cfg, sources, web.navigation, web.resolveTopLevelSessionRef)
 	var workers sync.WaitGroup
@@ -164,31 +172,12 @@ func TestManagerInputRealHubRuntimePersistsCallerNotTarget(t *testing.T) {
 	response, err := managerClient.Invoke(ctx, appwire.SessionOperationRequest{Start: &appwire.TurnStartParams{
 		Ref: workerRef, ClientMutationID: mutationID, ExpectedInstanceID: worker.ID(), Input: []appwire.InputItem{{Type: "text", Text: "answer"}},
 	}})
-	if err != nil || response.Start == nil {
+	if err != nil || response.Start == nil || response.Actor.ProjectManager != project {
 		t.Fatalf("real manager-to-worker input: response=%+v err=%v", response, err)
-	}
-	data, err := os.ReadFile(filepath.Join(stateDir, "mutations", worker.ID()+".json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved struct {
-		Journal map[string]struct {
-			Actor schema.SessionActor `json:"actor"`
-		} `json:"journal"`
-	}
-	if err := json.Unmarshal(data, &saved); err != nil {
-		t.Fatal(err)
-	}
-	record, ok := saved.Journal[mutationID]
-	if !ok {
-		t.Fatalf("mutation %q absent from persisted journal", mutationID)
-	}
-	if got := record.Actor; got.Kind != "manager" || got.ManagerRef != managerRef {
-		t.Fatalf("durable actor=%+v, want manager caller %q, not worker %q", got, managerRef, workerRef)
 	}
 	// A drain can append new input; a promotion creates a new steering record
 	// from queued input. Check their durable actors, not just hub receipts.
-	assertActor := func(id, kind, ref string) {
+	assertActor := func(id, kind, ref string) schema.SessionActor {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(stateDir, "mutations", worker.ID()+".json"))
 		if err != nil {
@@ -202,10 +191,14 @@ func TestManagerInputRealHubRuntimePersistsCallerNotTarget(t *testing.T) {
 		if err := json.Unmarshal(data, &saved); err != nil {
 			t.Fatal(err)
 		}
-		if got, ok := saved.Journal[id]; !ok || got.Actor.Kind != kind || got.Actor.ManagerRef != ref {
-			t.Fatalf("durable mutation %q actor=%+v exists=%v, want %s ref %q", id, got.Actor, ok, kind, ref)
+		got, ok := saved.Journal[id]
+		want := schema.SessionActor{Kind: kind, ManagerRef: ref, ProjectManager: project && kind == "manager"}
+		if !ok || got.Actor != want {
+			t.Fatalf("durable mutation %q actor=%+v exists=%v, want %+v", id, got.Actor, ok, want)
 		}
+		return got.Actor
 	}
+	actor := assertActor(mutationID, "manager", managerRef)
 	queue, _ := worker.ClientMutationProjection()
 	managerDrain := appwire.TurnDrainAsSteerParams{Ref: workerRef, ClientMutationID: "manager-drain", ExpectedInstanceID: worker.ID(), ExpectedQueueRevision: queue.Revision, Input: []appwire.InputItem{{Type: "text", Text: "manager drain input"}}}
 	if response, err := managerClient.Invoke(ctx, appwire.SessionOperationRequest{Control: &appwire.SessionControlRequest{Action: "drain_queue", DrainQueue: &managerDrain}}); err != nil || response.Control == nil || response.Control.DrainQueue == nil {
@@ -260,8 +253,8 @@ func TestManagerInputRealHubRuntimePersistsCallerNotTarget(t *testing.T) {
 	if !bytes.Equal(beforeChildWrite, afterChildWrite) {
 		t.Fatal("rejected descendant input altered the parent's durable mutations")
 	}
-	items, _ := apptranscript.ProjectTurnParts("turn_1", 0, schema.Turn{Kind: schema.TurnUserInput, Actor: &record.Actor}, apptranscript.NewToolCallRegistry(), nil, nil)
-	if len(items) != 1 || items[0].Actor == nil || items[0].Actor.ManagerRef != managerRef {
+	items, _ := apptranscript.ProjectTurnParts("turn_1", 0, schema.Turn{Kind: schema.TurnUserInput, Actor: &actor}, apptranscript.NewToolCallRegistry(), nil, nil)
+	if len(items) != 1 || items[0].Actor == nil || items[0].Actor.ManagerRef != managerRef || items[0].Actor.ProjectManager != project {
 		t.Fatalf("rendered transcript actor=%+v, want caller %q, not target %q", items, managerRef, workerRef)
 	}
 }

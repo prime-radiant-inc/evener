@@ -1822,6 +1822,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
     /// property, so a client can mark the role on the row without a metadata
     /// read. Absent on an ordinary session and from an older hub.
     public var manager: Bool
+    public var projectManager: Bool
     public var branch: String
     public var favorite: Bool
     public var rename: Bool
@@ -1952,6 +1953,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         state: String = "",
         kind: String = "",
         manager: Bool = false,
+        projectManager: Bool = false,
         branch: String = "",
         favorite: Bool = false,
         rename: Bool = false,
@@ -1994,6 +1996,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         self.state = state
         self.kind = kind
         self.manager = manager
+        self.projectManager = projectManager
         self.branch = branch
         self.favorite = favorite
         self.rename = rename
@@ -2038,6 +2041,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         case state
         case kind
         case manager
+        case projectManager = "project_manager"
         case branch
         case favorite
         case rename
@@ -2087,6 +2091,7 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         self.state = try container.decodeIfPresent(String.self, forKey: .state) ?? ""
         self.kind = try container.decodeIfPresent(String.self, forKey: .kind) ?? ""
         self.manager = try container.decodeIfPresent(Bool.self, forKey: .manager) ?? false
+        self.projectManager = try container.decodeIfPresent(Bool.self, forKey: .projectManager) ?? false
         self.branch = try container.decodeIfPresent(String.self, forKey: .branch) ?? ""
         self.favorite = try container.decodeIfPresent(Bool.self, forKey: .favorite) ?? false
         self.rename = try container.decodeIfPresent(Bool.self, forKey: .rename) ?? false
@@ -2133,6 +2138,9 @@ public struct NavigationSessionSummary: Codable, Hashable, Sendable {
         try container.encode(self.kind, forKey: .kind)
         if self.manager {
             try container.encode(self.manager, forKey: .manager)
+        }
+        if self.projectManager {
+            try container.encode(self.projectManager, forKey: .projectManager)
         }
         if !self.branch.isEmpty {
             try container.encode(self.branch, forKey: .branch)

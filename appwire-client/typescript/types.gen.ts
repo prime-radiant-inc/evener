@@ -1013,6 +1013,10 @@ export interface EvenerThread {
    */
   manager?: boolean;
   /**
+   * ProjectManager limits supervision to ordinary sessions in this project.
+   */
+  projectManager?: boolean;
+  /**
    * SessionSpawning is the session's start-time allowance to start
    * independent child sessions, reported by the session itself. It is not a
    * runtime setting: nothing can turn it on or off after the session starts.
@@ -3136,6 +3140,7 @@ export interface ManagerView {
   ref: string;
   instanceId: string;
   manager?: boolean;
+  projectManager?: boolean;
 }
 
 export interface MarketplaceAddParams {
@@ -3586,6 +3591,7 @@ export interface NavigationSessionSummary {
    * read. Absent on an ordinary session and from an older hub.
    */
   manager?: boolean;
+  project_manager?: boolean;
   branch?: string;
   favorite?: boolean;
   rename?: boolean;
@@ -4950,6 +4956,7 @@ export interface SessionActivitySummary {
 export interface SessionActor {
   kind: string;
   managerRef?: string;
+  projectManager?: boolean;
   agentRef?: string;
   agentSessionId?: string;
 }
@@ -5346,6 +5353,10 @@ export interface SessionOperationRequest {
   message?: SessionMessageRequest;
   spawn?: SessionSpawnRequest;
   projects?: ProjectRosterParams;
+  /**
+   * WatchTargets rechecks queued observations on the bound runtime connection.
+   */
+  watchTargets?: string[];
 }
 
 export interface SessionOperationResponse {
@@ -5370,6 +5381,10 @@ export interface SessionOperationResponse {
   message?: SessionMessageResponse;
   projects?: ProjectRosterResponse;
   followUps?: SessionStatusFollowUp[];
+  /**
+   * WatchTargets contains only refs the caller can still observe.
+   */
+  watchTargets?: string[];
 }
 
 export interface SessionOwnedDelegateStopParams {
@@ -5605,6 +5620,7 @@ export interface SessionTasksResponse {
 
 export interface SessionToolsInput {
   callerRef: string;
+  projectManager?: boolean;
   method: string;
   params: unknown;
 }
@@ -6924,6 +6940,10 @@ export interface ThreadStartParams {
    */
   manager?: boolean;
   /**
+   * ProjectManager limits a Manager to its own Evener project. Requires Manager.
+   */
+  projectManager?: boolean;
+  /**
    * ConfigOptions carries the harness config option values the client chose
    * for an ACP harness launch. Empty for native Evener launches.
    */
@@ -6987,6 +7007,14 @@ export interface ThreadStatusChangedParams {
    * question the hydrate legitimately gave it.
    */
   askPending?: boolean;
+  /**
+   * PendingQuestionID is the opaque observation identity of the pending
+   * set described by AskPending. A Manager watch derives the same identity
+   * from pendingAsk.revision on a snapshot, so reconnecting does not count
+   * a live question twice. The ID carries no question text and is absent
+   * when no question is pending or the producer lacks pending-ask state.
+   */
+  pendingQuestionId?: string;
   /**
    * AwaitingAnswer carries EvenerThread.AwaitingAnswer — the agent ended its
    * turn awaiting the human's reply — for the same reason AskPending rides
