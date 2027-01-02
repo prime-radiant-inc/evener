@@ -1,6 +1,6 @@
 # End a delegate watch with the run it observes
 
-**Proposed.** A watch on a delegate follows one run. When that run ends, stop matching events, preserve any delivery already owed, and tell the receiver if the watch never sent a frame. A later run needs a new watch. The delegate's result and the watch's end are separate events.
+**Approved.** A watch on a delegate follows one run. When that run ends, stop matching events, preserve any delivery already owed, and tell the receiver if the watch never sent a frame. A later run needs a new watch. The delegate's result and the watch's end are separate events.
 
 ## What the receiver sees
 

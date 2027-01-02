@@ -1843,7 +1843,9 @@ Semantics:
   An agent that was awaited and settled keeps its timers when the script ends.
   The user's Stop of one delegate ends that delegate's own timers and leaves
   those of its descendants. `job_stop` lists surviving watches that deliver to
-  the stopped subtree, including watches on an unbound root `parent`.
+  the stopped subtree, including watches on an unbound root `parent`. Stop
+  discards frames already queued for that subtree. The root `parent` watch
+  stays armed for new events after stop completes.
 - `job_watch(operation="clear", watch_id=...)` ends just the watch.
   For a run-bound watch, stopping only the source stops matching immediately.
   After stop completes, the receiver keeps any pending frame or gets the usual
