@@ -77,8 +77,18 @@ func (r *hubRelay) registerSubscription(ctx context.Context, relayKey string, re
 	return appserver.SubscribeWithAdmission(ctx, relayKey, replace, expectedLifecycle...)
 }
 
+func (r *hubRelay) deletionFenceError(ref, threadID, clientMutationID string) error {
+	return r.targetState.fenceError(r.cfg, ref, threadID, ref, clientMutationID)
+}
+
+func (r *hubRelay) sourceForThreadWithDeletionFence(ctx context.Context, ref, threadID string) (appsource.Source, error) {
+	return withDeletionTargetOwnershipLookup(ctx, r.cfg, r.targetState, ref, threadID, "", func() (appsource.Source, error) {
+		return sourceForThread(r.sources, ref, threadID)
+	})
+}
+
 func (r *hubRelay) backgroundFenceError(ref, threadID string) error {
-	return r.targetState.fenceError(r.cfg, ref, threadID, ref, "")
+	return r.deletionFenceError(ref, threadID, "")
 }
 
 // Only the relay's delivery loop calls wakeNavigation. A status is a wake,
@@ -159,7 +169,7 @@ func (r *hubRelay) startTurn(ctx context.Context, source appsource.Source, param
 	}
 	if err != nil {
 		if isTargetDeletedError(err) {
-			if fenceErr := deletionFenceError(r.cfg, params.Ref, params.ThreadID, params.ClientMutationID); fenceErr != nil {
+			if fenceErr := r.deletionFenceError(params.Ref, params.ThreadID, params.ClientMutationID); fenceErr != nil {
 				return appwire.TurnStartResponse{}, fenceErr
 			}
 		}
@@ -182,7 +192,7 @@ func (r *hubRelay) startTurn(ctx context.Context, source appsource.Source, param
 		}
 		return appwire.TurnStartResponse{}, err
 	}
-	return withDeletionTargetOwnership(ctx, r.cfg, params.Ref, params.ThreadID, params.ClientMutationID, func() (appwire.TurnStartResponse, error) {
+	return withDeletionTargetOwnershipLookup(ctx, r.cfg, r.targetState, params.Ref, params.ThreadID, params.ClientMutationID, func() (appwire.TurnStartResponse, error) {
 		return source.StartTurn(ctx, params)
 	})
 }
@@ -216,7 +226,7 @@ func (r *hubRelay) startRelayForThread(ctx context.Context, thread appwire.Threa
 	if threadID == "" {
 		return nil
 	}
-	source, err := sourceForThreadWithDeletionFence(ctx, r.cfg, r.sources, ref, thread.ID)
+	source, err := r.sourceForThreadWithDeletionFence(ctx, ref, thread.ID)
 	if err != nil {
 		return nil //nolint:nilerr // best-effort relay: an unresolvable source means nothing to relay, not a caller error
 	}
@@ -250,7 +260,7 @@ func (r *hubRelay) startRelayForThreadWithRecovery(ctx context.Context, thread a
 		return nil
 	}
 	thread.ID = threadID
-	source, err := sourceForThreadWithDeletionFence(ctx, r.cfg, r.sources, ref, threadID)
+	source, err := r.sourceForThreadWithDeletionFence(ctx, ref, threadID)
 	if err != nil {
 		if shouldRetryStartRelayError(err) {
 			return err
@@ -303,7 +313,7 @@ func (r *hubRelay) scheduleStartRelayRecovery(ctx context.Context, thread appwir
 			if r.backgroundFenceError(ref, threadID) != nil {
 				return
 			}
-			source, err := sourceForThreadWithDeletionFence(bgCtx, r.cfg, r.sources, ref, threadID)
+			source, err := r.sourceForThreadWithDeletionFence(bgCtx, ref, threadID)
 			if err != nil {
 				if !shouldRetryStartRelayError(err) || r.backgroundFenceError(ref, threadID) != nil {
 					return

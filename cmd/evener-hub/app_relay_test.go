@@ -1758,6 +1758,73 @@ func TestHubStartRelayRecovery(t *testing.T) {
 			return len(relays.startRecovering) == 0
 		})
 	})
+
+	t.Run("uses captured deletion target lookup when package seam changes", func(t *testing.T) {
+		store, err := hubcore.NewDeletionStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		thread := appwire.Thread{
+			ID:     "thread-start-seam-isolation",
+			Source: "local",
+			Evener: appwire.EvenerThread{Ref: "local:thread-start-seam-isolation"},
+		}
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		capturedCalls := atomic.Int32{}
+		original := deletionTargetState
+		t.Cleanup(func() { deletionTargetState = original })
+		deletionTargetState = func(*hubcore.DeletionStore, string, string) (hubcore.DeletionState, bool) {
+			if capturedCalls.Add(1) == 1 {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-release
+			}
+			return "", false
+		}
+
+		source := &relaySessionTestSource{
+			thread: thread,
+			acquireRelay: func(_ appwire.Ref) (appsource.RelaySessionRoutePublicationLease, error) {
+				return nil, appwire.SessionUnavailable("stopped")
+			},
+		}
+		sources := appsource.NewRegistry()
+		sources.Add(source)
+		server := appserver.NewServer(appserver.ServerConfig{ServerName: "relay-test", SourceID: "local"})
+		t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
+
+		cfg := hubcore.WebConfig{
+			DeletionStore: store,
+			RelayHooks: hubcore.RelayLifecycleHooks{
+				RetryWait: func(ctx context.Context, _ time.Duration) error {
+					return ctx.Err()
+				},
+			},
+		}
+		relays := newHubRelay(server, cfg, sources)
+		relays.scheduleStartRelayRecovery(context.Background(), thread)
+
+		testwait.Receive(t, "recovery entered captured deletion lookup", entered)
+		var foreignCalls atomic.Int32
+		// Simulate a subsequent test replacing and restoring the package seam
+		// while the earlier relay's recovery goroutine is still executing.
+		deletionTargetState = func(*hubcore.DeletionStore, string, string) (hubcore.DeletionState, bool) {
+			foreignCalls.Add(1)
+			return hubcore.DeletionStateDeleting, true
+		}
+		close(release)
+		testwait.Until(t, "start relay recovery goroutine to exit", func() bool {
+			relays.mu.Lock()
+			defer relays.mu.Unlock()
+			return len(relays.startRecovering) == 0
+		})
+		if got := foreignCalls.Load(); got != 0 {
+			t.Fatalf("recovery goroutine called replaced deletionTargetState %d times, want 0", got)
+		}
+	})
 }
 
 func TestHubRelayIdleRetirementYieldsToConcurrentActorCommand(t *testing.T) {

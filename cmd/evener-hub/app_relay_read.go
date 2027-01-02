@@ -41,7 +41,7 @@ func (r *hubRelay) readThreadWithSubscription(ctx context.Context, source appsou
 		response, err := source.ReadThread(ctx, params)
 		return &hubThreadReadResult{response: response}, err
 	}
-	if err := deletionFenceError(r.cfg, params.Ref, params.ThreadID, ""); err != nil {
+	if err := r.deletionFenceError(params.Ref, params.ThreadID, ""); err != nil {
 		return nil, err
 	}
 	var canonicalRef appwire.Ref
@@ -113,7 +113,7 @@ func (r *hubRelay) readThreadWithSubscription(ctx context.Context, source appsou
 		read.finish(false)
 		return nil, err
 	}
-	if err := deletionFenceError(r.cfg, params.Ref, read.response.Thread.ID, ""); err != nil {
+	if err := r.deletionFenceError(params.Ref, read.response.Thread.ID, ""); err != nil {
 		read.finish(false)
 		return nil, err
 	}
@@ -125,8 +125,8 @@ func (r *hubRelay) captureThreadRead(ctx context.Context, params appwire.ThreadR
 		return true
 	}
 	relayKey := read.relayKey
-	captured, err := withDeletionTargetOwnership(
-		ctx, r.cfg,
+	captured, err := withDeletionTargetOwnershipLookup(
+		ctx, r.cfg, r.targetState,
 		params.Ref,
 		read.response.Thread.ID,
 		"",
@@ -182,8 +182,8 @@ func (r *hubRelay) prepareRelayOnce(ctx context.Context, source appsource.Source
 	}
 	threadID := read.response.Thread.ID
 	relayKey := read.relayKey
-	registered, err := withDeletionTargetOwnership(
-		ctx, r.cfg,
+	registered, err := withDeletionTargetOwnershipLookup(
+		ctx, r.cfg, r.targetState,
 		params.Ref,
 		threadID,
 		"",
