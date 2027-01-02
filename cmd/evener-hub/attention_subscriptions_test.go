@@ -2,18 +2,28 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http/httptest"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/appsource"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/hubapi"
 	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/rendezvous"
 )
 
@@ -702,4 +712,576 @@ func requireNoRosterUpdate(t *testing.T, sub *rosterSubscription, format string,
 		t.Fatalf(format, append(args, update)...)
 	default:
 	}
+}
+
+func TestAskFenceRemoteHubPreparesEveryInputMode(t *testing.T) {
+	for _, supported := range []bool{false, true} {
+		name := "omitted-bit"
+		if supported {
+			name = "supported"
+		}
+		t.Run(name, func(t *testing.T) {
+			remote, recorder, sessionID := askFenceHubFixture(t, supported)
+			source := appsource.NewRemoteHubSource("host", nil, func(context.Context, string) (*appwire.Client, error) { return remote, nil })
+			controller := httptest.NewUnstartedServer(nil)
+			web := NewWebServer(hubcore.WebConfig{HubAddr: controller.Listener.Addr().String(), Past: hubcore.NewPastIndex("")})
+			web.sources.Add(source)
+			controller.Config.Handler = web.Handler()
+			controller.Start()
+			t.Cleanup(controller.Close)
+			client := dialSkillInputHub(t, controller)
+			t.Cleanup(func() { _ = client.Close() })
+			ref := "host:" + sessionID
+			read, err := client.ThreadRead(t.Context(), appwire.ThreadReadParams{Ref: ref})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read.Thread.Evener.Capabilities.AskFence != supported {
+				t.Fatalf("remote capability=%t want=%t", read.Thread.Evener.Capabilities.AskFence, supported)
+			}
+			for i, mode := range []string{"start", "queue", "steer"} {
+				t.Run(mode, func(t *testing.T) {
+					params := map[string]any{"ref": ref, "expectedInstanceId": sessionID,
+						"clientMutationId": "remote-ask-" + mode, "input": []appwire.InputItem{{Type: "text", Text: "answer-token"}},
+						"expectedAskRevision": uint64(0), "expectedAskBootGeneration": "boot-7"}
+					var result any
+					err := client.Request(t.Context(), "turn/"+mode, params, &result)
+					count := recorder.startCount() + recorder.queueCount() + recorder.steerCount()
+					if !supported {
+						wire, ok := errors.AsType[appwire.WireError](err)
+						data, _ := appwire.DecodedErrorData(wire.Data)
+						if !ok || data.EvenerErrorInfo != appwire.ErrorAskFenceUnsupportedOnDaemon || count != 0 {
+							t.Fatalf("unsupported remote result err=%v dispatched=%d", err, count)
+						}
+						return
+					}
+					if err != nil || count != i+1 {
+						t.Fatalf("supported remote result err=%v dispatched=%d want=%d", err, count, i+1)
+					}
+					var revision *uint64
+					var boot, forwardedRef string
+					switch mode {
+					case "start":
+						got := recorder.lastStart()
+						revision, boot, forwardedRef = got.ExpectedAskRevision, got.ExpectedAskBootGeneration, got.Ref
+					case "queue":
+						got := recorder.lastQueue()
+						revision, boot, forwardedRef = got.ExpectedAskRevision, got.ExpectedAskBootGeneration, got.Ref
+					case "steer":
+						got := recorder.lastSteer()
+						revision, boot, forwardedRef = got.ExpectedAskRevision, got.ExpectedAskBootGeneration, got.Ref
+					}
+					if revision == nil || *revision != 0 || boot != "boot-7" || forwardedRef != "local:"+sessionID {
+						t.Fatalf("remote answer changed pair or ref: revision=%v boot=%q ref=%q", revision, boot, forwardedRef)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestWatchHubAttentionNotifiesForRemoteSessionApproval pins #2529. Sessions on
+// other hosts reach the hub only through the remote-thread cache, so the
+// attention watcher must derive from the same remote-inclusive inputs the
+// navigation tree uses. Before the fix the watcher read the roster alone and
+// never saw the remote session, so no evener/attention/changed broadcast fired
+// when that session gained a pending approval.
+func TestWatchHubAttentionNotifiesForRemoteSessionApproval(t *testing.T) {
+	oldTicker := hubTicker
+	hubTicker = func(time.Duration) (<-chan time.Time, func()) {
+		return make(chan time.Time), func() {}
+	}
+	t.Cleanup(func() { hubTicker = oldTicker })
+
+	root := t.TempDir()
+	cache := &hubcore.RemoteThreadCache{}
+	archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(root, "archive.db")))
+	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{
+		Past:              closeOnCleanup(t, hubcore.NewPastIndex(filepath.Join(root, "projects", "*"))),
+		RemoteThreadCache: cache,
+	})
+	defer hub.Close()
+
+	client := dialHubRPCInitialized(t, hub)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	poke := make(chan struct{})
+	done := make(chan struct{})
+	// A synchronous starter: startHubSnapshotWatchers keeps the wake loop on
+	// this goroutine, so close(done) means the watcher has returned rather than
+	// that it was merely spawned. The wake waits for its notices watcher before
+	// returning, so this also proves nothing is left reading the archive or the
+	// server after the test's cleanups close them.
+	go func() {
+		startHubSnapshotWatchers(ctx, func(fn func()) { fn() }, poke, archive, web)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	// The initial seed run is synchronous before the watcher loop, so this
+	// unbuffered send returns only after that seed recorded a baseline with the
+	// remote approval still absent.
+	poke <- struct{}{}
+
+	cache.Store(remoteThreadSnapshotForTest([]appwire.Thread{{
+		ID:        "remote-thread",
+		SessionID: "remote-thread",
+		Source:    "remote-host",
+		Name:      "Remote session",
+		Status:    appwire.ThreadStatus{Type: appwire.ThreadStatusActive},
+		Evener: appwire.EvenerThread{
+			Ref:                "remote-host:remote-thread",
+			PendingEscalations: []appwire.SandboxEscalationRequested{{}},
+		},
+	}}, true), nil)
+
+	poke <- struct{}{}
+
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case notif := <-client.Notifications():
+			if notif.Method != appwire.NotifyEvenerAttentionChanged {
+				continue
+			}
+			var payload appwire.AttentionChangedPayload
+			if err := json.Unmarshal(notif.Params, &payload); err != nil {
+				t.Fatalf("decode %s: %v", notif.Method, err)
+			}
+			for _, changed := range payload.Changed {
+				if changed.ID == "remote-host:remote-thread" && changed.Level == "needs_you" && changed.ApprovalPending {
+					return
+				}
+			}
+			t.Fatalf("attention change did not carry the remote approval: %+v", payload)
+		case <-deadline:
+			t.Fatal("timed out waiting for evener/attention/changed after a remote session gained a pending approval")
+		}
+	}
+}
+
+func TestHubRosterArchivedLiveSession(t *testing.T) {
+	oldTicker := hubTicker
+	hubTicker = func(time.Duration) (<-chan time.Time, func()) {
+		return make(chan time.Time), func() {}
+	}
+	t.Cleanup(func() { hubTicker = oldTicker })
+
+	for _, archivedInitially := range []bool{true, false} {
+		name := "archive_after_subscribe"
+		if archivedInitially {
+			name = "archived_initial_snapshot"
+		}
+		t.Run(name, func(t *testing.T) {
+			archive := closeOnCleanup(t, hubcore.NewArchiveStore(filepath.Join(t.TempDir(), "archive.db")))
+			live := hubcore.LiveEntry{
+				Entry:     rendezvous.Entry{WorkspaceRef: "local:worker", SessionID: "worker"},
+				SessionID: "worker", Status: "awaiting", PendingAsk: true,
+			}
+			hub, web := newHubRPCTestServerWithWeb(t, testWebConfig(t, hubcore.WebConfig{
+				Roster: hubcore.NewRosterWithEntries(live),
+			}))
+			defer hub.Close()
+			setArchived := func() {
+				t.Helper()
+				if err := archive.Set("", "session", live.SessionID, true, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			publish := func() {
+				t.Helper()
+				ctx, cancel := context.WithCancel(t.Context())
+				poke := make(chan struct{})
+				done := make(chan struct{})
+				// Synchronous starter: the wake loop stays on this goroutine and
+				// waits for its notices watcher, so <-done below means the
+				// watcher has exited. Only then may this test read broker state
+				// such as sub.baseline, which the wake writes under the broker
+				// mutex.
+				go func() {
+					startHubSnapshotWatchers(ctx, func(fn func()) { fn() }, poke, archive, web)
+					close(done)
+				}()
+				// The unbuffered poke is accepted only after the initial run has
+				// published. Wait for exit before inspecting broker state.
+				poke <- struct{}{}
+				cancel()
+				<-done
+			}
+			if archivedInitially {
+				setArchived()
+			}
+			publish()
+			sub, err := web.roster.Subscribe(appwire.ManagerView{Ref: "local:manager", Manager: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sub.Cancel()
+			initial := <-sub.Updates
+			if !initial.Initial || len(initial.Events) != 1 || initial.Events[0].Ref != "local:worker" || initial.Events[0].Level != "needs_you" || !initial.Events[0].AskPending {
+				t.Fatalf("live roster snapshot = %+v", initial)
+			}
+			if !archivedInitially {
+				setArchived()
+			}
+			publish()
+			publish()
+			select {
+			case update := <-sub.Updates:
+				t.Fatalf("archiving a live session produced a roster delta: %+v", update)
+			default:
+			}
+			if len(sub.baseline) != 1 || sub.baseline[live.SessionID].Ref != "local:worker" {
+				t.Fatalf("archived live baseline = %+v", sub.baseline)
+			}
+			decisions, err := archive.Decisions()
+			if err != nil {
+				t.Fatal(err)
+			}
+			snapshot := web.navigationSnapshot(t.Context())
+			attention, summary := hubcore.DeriveAttention(snapshot.metas, snapshot.live, decisions)
+			if len(attention) != 0 || summary != (appwire.AttentionSummary{}) {
+				t.Fatalf("archived attention map = %+v, summary = %+v", attention, summary)
+			}
+		})
+	}
+}
+
+type rosterReconnectCall struct {
+	request llm.Request
+	reply   chan llm.Response
+}
+
+type rosterReconnectAdapter struct{ calls chan rosterReconnectCall }
+
+func (*rosterReconnectAdapter) Name() string { return "openai" }
+func (*rosterReconnectAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
+	return nil, llm.ErrStreamUnsupported
+}
+func (a *rosterReconnectAdapter) Complete(ctx context.Context, request llm.Request) (llm.Response, error) {
+	if len(request.Tools) == 0 {
+		return llm.Response{Message: llm.Assistant("roster reconnect")}, nil
+	}
+	call := rosterReconnectCall{request: request, reply: make(chan llm.Response, 1)}
+	select {
+	case a.calls <- call:
+	case <-ctx.Done():
+		return llm.Response{}, ctx.Err()
+	}
+	select {
+	case response := <-call.reply:
+		return response, nil
+	case <-ctx.Done():
+		return llm.Response{}, ctx.Err()
+	}
+}
+
+type rosterReconnectClient struct {
+	appwire.SessionHubClient
+	life   context.Context
+	broker *attentionBroker
+}
+
+func (c *rosterReconnectClient) State(context.Context) (appwire.ManagerView, error) {
+	return appwire.ManagerView{Ref: "local:manager", InstanceID: "manager", Manager: true}, c.life.Err()
+}
+func (c *rosterReconnectClient) Watch(ctx context.Context, _ appwire.SessionWatchRequest) (<-chan appwire.SessionWatchUpdate, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.life, cancel)
+	go func() { <-ctx.Done(); stop() }()
+	return watchRoster(ctx, c.broker, appwire.ManagerView{Ref: "local:manager", Manager: true})
+}
+
+// TestHubRosterWatchBrokerReconnectDiscoversWorkingWorker: the model must
+// discover the worker that appeared during the reconnect. Every documented
+// recovery shape after a transient watch-send journal append failure is valid
+// (#5756): the healthy [B new] delta, the pending rail's merged [A idle, B
+// new], a full roster_initial snapshot after a failed delta apply, and no
+// frame at all when the re-register's handoff failed (recovered by one
+// re-register retry on the next notification turn). Pinning only the healthy
+// delta made a transient store failure look like a reconnect regression.
+func TestHubRosterWatchBrokerReconnectDiscoversWorkingWorker(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	adapter := &rosterReconnectAdapter{calls: make(chan rosterReconnectCall)}
+	client := llm.NewClient()
+	client.Register(adapter)
+	workDir := t.TempDir()
+	sess, err := agent.NewSession(client, provider.NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(workDir), agent.SessionConfig{
+		StateDir: filepath.Join(t.TempDir(), "state"), Manager: true, Sandbox: "off",
+		AgentsDocPath: filepath.Join(workDir, "absent-AGENTS.md"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	broker := &attentionBroker{}
+	entries := map[string]appwire.AttentionEntry{"a": {ID: "a", Level: "working"}}
+	identity := func(id string) (rosterIdentity, bool) { return rosterIdentity{Ref: "local:" + id}, true }
+	broker.Publish(entries, identity)
+	transport, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	sess.SetHubClient(&rosterReconnectClient{life: transport, broker: broker})
+	done := make(chan error, 1)
+	running := false
+	defer func() {
+		cancel()
+		if running {
+			<-done
+		}
+	}()
+	next := func() rosterReconnectCall {
+		t.Helper()
+		select {
+		case call := <-adapter.calls:
+			return call
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return rosterReconnectCall{}
+		}
+	}
+	startTurn := func(input string) {
+		running = true
+		go func() { _, err := sess.ProcessInput(ctx, input, nil); done <- err }()
+	}
+	finishTurn := func() {
+		t.Helper()
+		for {
+			select {
+			case err := <-done:
+				running = false
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			case call := <-adapter.calls:
+				// A transient watch-send failure can leave a notification queued;
+				// ending the turn may run that notification turn before
+				// ProcessInput returns. Answer it so the join can complete.
+				call.reply <- activityRelayTool("communicate", communicateArgs("turn drained"))
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+		}
+	}
+	startTurn("roster reconnect regression")
+	next().reply <- rosterRegister("roster-initial")
+	initial := next()
+	initialFrames := rosterFrames(t, initial.request)
+	// The first registration's initial persist may fail transiently: the create
+	// errors, no frame is delivered, and the watch is durably ended. That is
+	// documented; the reconnect round's re-register then delivers the fresh full
+	// snapshot. A delivered but empty or wrong initial frame stays a failure.
+	if len(initialFrames) != 0 && !rosterDiscoversFrames(initialFrames, "local:a", "working") {
+		t.Fatalf("broker initial frames = %+v, want local:a in a delta or full snapshot (or no frame after a failed initial persist)", initialFrames)
+	}
+	initial.reply <- activityRelayTool("communicate", communicateArgs("initial received"))
+	finishTurn()
+	// The first snapshot has reached the model and settled. Remove the
+	// transport before B appears, so B can arrive only in a reconnect initial.
+	sess.SetHubClient(nil)
+	disconnect()
+	broker.mu.Lock()
+	subscriptions := make([]*rosterSubscription, 0, len(broker.subscribers))
+	for sub := range broker.subscribers {
+		subscriptions = append(subscriptions, sub)
+	}
+	broker.mu.Unlock()
+	for _, sub := range subscriptions {
+		sub.Cancel()
+	}
+	entries["b"] = appwire.AttentionEntry{ID: "b", Level: "working"}
+	broker.Publish(entries, identity)
+	sess.SetHubClient(&rosterReconnectClient{life: ctx, broker: broker})
+	// Re-registering uses the same durable watch and hands the broker snapshot
+	// to the watch send rail; the frame may arrive in the tool-result
+	// continuation or in a later notification turn of this model turn.
+	startTurn("reconnect roster")
+	next().reply <- rosterRegister("roster-reconnect")
+	// The reconnect frame can arrive in the tool-result continuation or in a
+	// later notification turn of the same model turn. Await it across calls
+	// instead of pinning the first one; an end_turn=false acknowledgement keeps
+	// the turn alive for the pending frame.
+	awaitRoster := func(callID string) (frames []rosterFrameView, discovered, joined bool) {
+		// A failed registration or end notice must end this turn before the
+		// retry: the model cannot finish a turn it keeps acknowledging with
+		// end_turn=false, so ProcessInput never returns through done. The call
+		// bound is the fallback for a turn that makes no progress for another
+		// reason; either way, drain it with a terminal acknowledgement.
+		const callBound = 5
+		for calls := 0; ; {
+			select {
+			case call := <-adapter.calls:
+				calls++
+				frames = rosterFrames(t, call.request)
+				if rosterDiscoversFrames(frames, "local:b", "working") {
+					call.reply <- activityRelayTool("communicate", communicateArgs("reconnect discovered"))
+					return frames, true, false
+				}
+				if rosterRegistrationFailed(call.request, callID) || rosterWatchEnded(call.request) || calls >= callBound {
+					call.reply <- activityRelayTool("communicate", communicateArgs("reconnect registration ended"))
+					for {
+						select {
+						case err := <-done:
+							running = false
+							if err != nil {
+								t.Fatal(err)
+							}
+							return frames, discovered, true
+						case later := <-adapter.calls:
+							// The recovery frame can arrive while this turn drains.
+							// Remember it so the caller does not throw away a
+							// successful discovery and run an unnecessary retry.
+							frames = rosterFrames(t, later.request)
+							if rosterDiscoversFrames(frames, "local:b", "working") {
+								discovered = true
+							}
+							later.reply <- activityRelayTool("communicate", communicateArgs("turn drained"))
+						case <-ctx.Done():
+							t.Fatalf("reconnect turn did not drain after terminal acknowledgement; last frames = %+v: %v", frames, ctx.Err())
+						}
+					}
+				}
+				call.reply <- rosterContinue("awaiting reconnect roster")
+			case err := <-done:
+				running = false
+				if err != nil {
+					t.Fatal(err)
+				}
+				return frames, discovered, true
+			case <-ctx.Done():
+				t.Fatalf("roster frame local:b never arrived; last frames = %+v: %v", frames, ctx.Err())
+			}
+		}
+	}
+	_, discovered, joined := awaitRoster("roster-reconnect")
+	if !discovered {
+		// A failed reconnect handoff can durably end the watch with no frame at
+		// all. Drive the one documented re-register retry on its own input; the
+		// drain loop never runs two notification turns in a row.
+		startTurn("reconnect roster retry")
+		next().reply <- rosterRegister("roster-reconnect-retry")
+		frames, retried, retryJoined := awaitRoster("roster-reconnect-retry")
+		if !retried {
+			t.Fatalf("broker reconnect frames after one re-register = %+v, want local:b as a working worker in a delta or full snapshot", frames)
+		}
+		joined = retryJoined
+	}
+	if !joined {
+		finishTurn()
+	}
+}
+
+func rosterRegister(toolCallID string) llm.Response {
+	response := activityRelayTool("job_watch", map[string]any{"operation": "create", "hub": map[string]any{"scope": "top_level"}})
+	response.Message.Content[0].ToolCall.ID = toolCallID
+	return response
+}
+
+// rosterContinue acknowledges without ending the turn, so a frame the watch
+// send rail has not delivered yet can arrive in the next notification turn.
+func rosterContinue(message string) llm.Response {
+	args := communicateArgs(message)
+	args["next"] = "send_and_continue"
+	return activityRelayTool("communicate", args)
+}
+
+// rosterRegistrationFailed reports a structured error tool result for the watch
+// registration this round sent. A failed persist reaches the model as an
+// ordinary tool-result error, so the test must end the turn rather than keep
+// acknowledging it with end_turn=false.
+func rosterRegistrationFailed(request llm.Request, callID string) bool {
+	for _, message := range request.Messages {
+		for _, part := range message.Content {
+			if part.Kind != llm.ContentToolResult || part.ToolResult == nil || !part.ToolResult.IsError {
+				continue
+			}
+			if part.ToolResult.ToolCallID == callID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// rosterWatchEnded reports the watch's own end notice by the frame's structured
+// job_id field: an ended hub watch delivers its final frame with the hub ref
+// plus "#ended" as the job. This is a frame identity, not message copy.
+func rosterWatchEnded(request llm.Request) bool {
+	for _, message := range request.Messages {
+		for line := range strings.SplitSeq(message.Text(), "\n") {
+			value, ok := strings.CutPrefix(line, "job_id: ")
+			if ok && strings.HasSuffix(strings.TrimSpace(value), "#ended") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type rosterFrameView struct {
+	events  []appwire.RosterEvent
+	initial bool
+	resync  bool
+}
+
+// rosterFrames parses roster segments at line granularity. A marker line
+// applies to the roster_events segment that follows it, so the pending rail's
+// roster_initial marker pairs with the merged delta instead of being treated
+// as a separate frame.
+func rosterFrames(t *testing.T, request llm.Request) []rosterFrameView {
+	t.Helper()
+	var frames []rosterFrameView
+	for _, message := range request.Messages {
+		initial, resync := false, false
+		for line := range strings.SplitSeq(message.Text(), "\n") {
+			if value, ok := strings.CutPrefix(line, "roster_initial: "); ok {
+				initial = strings.TrimSpace(value) == "true"
+				continue
+			}
+			if value, ok := strings.CutPrefix(line, "roster_resync: "); ok {
+				resync = strings.TrimSpace(value) == "true"
+				continue
+			}
+			payload, ok := strings.CutPrefix(line, "roster_events: ")
+			if !ok {
+				continue
+			}
+			var entries []appwire.RosterEvent
+			if err := json.Unmarshal([]byte(payload), &entries); err != nil {
+				t.Fatalf("parse roster frame: %v", err)
+			}
+			frames = append(frames, rosterFrameView{events: entries, initial: initial, resync: resync})
+			initial, resync = false, false
+		}
+	}
+	return frames
+}
+
+// rosterDiscoversFrames accepts every documented recovery shape: a delta that
+// names the worker new, or a full initial/resync snapshot that carries it. The
+// pending rail's merge can render the reconnect delta as [A idle, B new], and a
+// failed delta apply recovers with a full snapshot [A idle, B idle]; both tell
+// the model about B. The discovering frame must carry exactly one row for the
+// ref, and a snapshot row that says disappeared or error is not discovery.
+func rosterDiscoversFrames(frames []rosterFrameView, ref, level string) bool {
+	for _, frame := range frames {
+		matches := 0
+		announced := false
+		for _, event := range frame.events {
+			if event.Ref != ref || event.Level != level {
+				continue
+			}
+			matches++
+			announced = event.Kind == "new" || ((frame.initial || frame.resync) && event.Kind != "disappeared" && event.Kind != "error")
+		}
+		if matches == 1 && announced {
+			return true
+		}
+	}
+	return false
 }

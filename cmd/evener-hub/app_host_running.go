@@ -148,7 +148,7 @@ var errProbeEpochMissing = errors.New("evener/host/running: no epoch presented: 
 // fails.
 func (m *hubHostManager) admitPresentedEpoch(epoch appwire.FencingEpoch) error {
 	if epoch.BootID == "" || epoch.OpSeq == 0 {
-		return wireRefusal(appwire.Unavailable, errProbeEpochMissing)
+		return hubcore.WireRefusal(appwire.Unavailable, errProbeEpochMissing)
 	}
 	if m.opsStore() == nil {
 		return appwire.Unavailable("evener/host/running: no operation store is configured, so the presented fencing epoch cannot be persisted; refusing rather than authorizing an unfenced write")
@@ -158,7 +158,7 @@ func (m *hubHostManager) admitPresentedEpoch(epoch appwire.FencingEpoch) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, hostops.ErrStaleGuardEpoch):
-		return wireRefusal(appwire.Unavailable, fmt.Errorf("evener/host/running: stale fencing epoch refused without probing: %w", err))
+		return hubcore.WireRefusal(appwire.Unavailable, fmt.Errorf("evener/host/running: stale fencing epoch refused without probing: %w", err))
 	case hostops.RenameLanded(err):
 		// The rename landed and the store adopted the row, so the guard epoch is
 		// durable and memory agrees — only its directory sync failed. Same

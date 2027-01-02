@@ -95,6 +95,14 @@ var (
 	startResumeChild                = startResumeCommand
 )
 
+func spawnChildProviderFileOps() hubcore.ChildProviderFileOps {
+	return hubcore.ChildProviderFileOps{
+		MkdirTemp: spawnMkdirTemp,
+		WriteFile: spawnWriteFile,
+		RemoveAll: spawnRemoveAll,
+	}
+}
+
 // daemonProcessCommand builds the subprocess that runs an `evener serve`
 // daemon from its already-resolved binary, argv and environment. It is the
 // external process-launch seam: production builds a plain exec.Cmd, and the
@@ -172,21 +180,21 @@ func (h *HubSpawner) ListLaunchModelContract(ctx context.Context) (appwire.Model
 	if err != nil {
 		return appwire.ModelListResponse{}, err
 	}
-	childConfig, err := prepareChildProviderConfig(h.ProvidersConfigPath, h.NoUserLayer, h.Registry, nil)
+	childConfig, err := hubcore.PrepareChildProviderConfig(h.ProvidersConfigPath, h.NoUserLayer, h.Registry, nil, spawnChildProviderFileOps())
 	if err != nil {
 		return appwire.ModelListResponse{}, err
 	}
-	defer childConfig.cleanup()
+	defer childConfig.Cleanup()
 	parentEnv := os.Environ()
-	env := childConfig.environment(launchconfig.EnvInputs{
+	env := childConfig.Environment(launchconfig.EnvInputs{
 		Resolved:                launchconfig.Resolved{},
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
 		ParentEnv:               parentEnv,
-		ProvidersConfigPath:     childConfig.path,
-		NoUserLayer:             childConfig.noUserLayer,
+		ProvidersConfigPath:     childConfig.Path,
+		NoUserLayer:             childConfig.NoUserLayer,
 		CredentialsPath:         h.CredentialsPath,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
@@ -214,21 +222,21 @@ func (h *HubSpawner) ListLaunchModelContractForWorkingDir(ctx context.Context, w
 			return appwire.ModelListResponse{}, err
 		}
 	}
-	childConfig, err := prepareChildProviderConfig(h.ProvidersConfigPath, h.NoUserLayer, h.Registry, nil)
+	childConfig, err := hubcore.PrepareChildProviderConfig(h.ProvidersConfigPath, h.NoUserLayer, h.Registry, nil, spawnChildProviderFileOps())
 	if err != nil {
 		return appwire.ModelListResponse{}, err
 	}
-	defer childConfig.cleanup()
+	defer childConfig.Cleanup()
 	parentEnv := os.Environ()
-	env := childConfig.environment(launchconfig.EnvInputs{
+	env := childConfig.Environment(launchconfig.EnvInputs{
 		Resolved:                launchconfig.Resolved{},
 		RunDir:                  h.RunDir,
 		StateDir:                stateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
 		ParentEnv:               parentEnv,
-		ProvidersConfigPath:     childConfig.path,
-		NoUserLayer:             childConfig.noUserLayer,
+		ProvidersConfigPath:     childConfig.Path,
+		NoUserLayer:             childConfig.NoUserLayer,
 		CredentialsPath:         h.CredentialsPath,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
@@ -297,21 +305,21 @@ func (h *HubSpawner) Spawn(ctx context.Context, req hubcore.SpawnRequest) (_ ren
 	if req.Resolved.Effective.AppReplaySize != nil {
 		req.AppReplaySize = *req.Resolved.Effective.AppReplaySize
 	}
-	childConfig, err := prepareChildProviderConfig(h.ProvidersConfigPath, h.NoUserLayer, h.Registry, req.Resolved.Effective.Env)
+	childConfig, err := hubcore.PrepareChildProviderConfig(h.ProvidersConfigPath, h.NoUserLayer, h.Registry, req.Resolved.Effective.Env, spawnChildProviderFileOps())
 	if err != nil {
 		return rendezvous.Entry{}, err
 	}
-	defer childConfig.cleanupUnowned()
+	defer childConfig.CleanupUnowned()
 	parentEnv := os.Environ()
-	req.Env = childConfig.environment(launchconfig.EnvInputs{
+	req.Env = childConfig.Environment(launchconfig.EnvInputs{
 		Resolved:                req.Resolved,
 		ParentEnv:               parentEnv,
 		RunDir:                  h.RunDir,
 		StateDir:                req.StateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
-		ProvidersConfigPath:     childConfig.path,
-		NoUserLayer:             childConfig.noUserLayer,
+		ProvidersConfigPath:     childConfig.Path,
+		NoUserLayer:             childConfig.NoUserLayer,
 		CredentialsPath:         h.CredentialsPath,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
@@ -438,21 +446,21 @@ func (h *HubSpawner) Resume(ctx context.Context, req hubcore.ResumeRequest) (ren
 	if req.Resolved.Effective.AppReplaySize != nil {
 		req.AppReplaySize = *req.Resolved.Effective.AppReplaySize
 	}
-	childConfig, err := prepareChildProviderConfig(h.ProvidersConfigPath, h.NoUserLayer, h.Registry, req.Resolved.Effective.Env)
+	childConfig, err := hubcore.PrepareChildProviderConfig(h.ProvidersConfigPath, h.NoUserLayer, h.Registry, req.Resolved.Effective.Env, spawnChildProviderFileOps())
 	if err != nil {
 		return rendezvous.Entry{}, err
 	}
-	defer childConfig.cleanupUnowned()
+	defer childConfig.CleanupUnowned()
 	parentEnv := os.Environ()
-	req.Env = childConfig.environment(launchconfig.EnvInputs{
+	req.Env = childConfig.Environment(launchconfig.EnvInputs{
 		Resolved:                req.Resolved,
 		ParentEnv:               parentEnv,
 		RunDir:                  h.RunDir,
 		StateDir:                req.StateDir,
 		HubStateRoot:            h.Cfg.HubStateRoot,
 		MCPOAuthStoreRoot:       h.MCPOAuthStoreRoot,
-		ProvidersConfigPath:     childConfig.path,
-		NoUserLayer:             childConfig.noUserLayer,
+		ProvidersConfigPath:     childConfig.Path,
+		NoUserLayer:             childConfig.NoUserLayer,
 		CredentialsPath:         h.CredentialsPath,
 		LaunchConfigRoot:        h.LaunchConfigRoot,
 		NoLaunchConfigUserLayer: h.NoLaunchConfigUserLayer,
@@ -663,7 +671,7 @@ func buildResumeArgs(req hubcore.ResumeRequest) []string {
 // Returns the rendezvous Entry on success, or error on timeout / spawn failure.
 // Caller does NOT manage the subprocess lifecycle: the spawned daemon
 // runs independently and lives until killed or sent /shutdown.
-func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, runDir string, req hubcore.SpawnRequest, timeout time.Duration, hubLog io.Writer, providerConfig *childProviderConfig) (entry rendezvous.Entry, launchErr error) {
+func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, runDir string, req hubcore.SpawnRequest, timeout time.Duration, hubLog io.Writer, providerConfig *hubcore.ChildProviderConfig) (entry rendezvous.Entry, launchErr error) {
 	preExec := true
 	defer func() {
 		if preExec && launchErr != nil {
@@ -719,7 +727,7 @@ func spawnDaemonWithProviderConfig(ctx context.Context, evenerBinary string, run
 	}
 	preExec = false
 	_, _ = io.WriteString(hubLog, daemonLaunchBanner(cmd.Process.Pid))
-	cleanupProvider := providerConfig.transferToChild()
+	cleanupProvider := providerConfig.TransferToChild()
 	// The child holds its own descriptor from here on.
 	dlog.close()
 	exited := make(chan error, 1)
@@ -906,7 +914,7 @@ func resumeDaemon(ctx context.Context, evenerBinary, runDir string, req hubcore.
 	return resumeDaemonWithProviderConfig(ctx, evenerBinary, runDir, req, timeout, hubLog, nil)
 }
 
-func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir string, req hubcore.ResumeRequest, timeout time.Duration, hubLog io.Writer, providerConfig *childProviderConfig) (entry rendezvous.Entry, launchErr error) {
+func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir string, req hubcore.ResumeRequest, timeout time.Duration, hubLog io.Writer, providerConfig *hubcore.ChildProviderConfig) (entry rendezvous.Entry, launchErr error) {
 	claim := req.PendingLaunch
 	if claim != nil {
 		// Whichever path owns the child when this returns settles the claim:
@@ -966,7 +974,7 @@ func resumeDaemonWithProviderConfig(ctx context.Context, evenerBinary, runDir st
 		return rendezvous.Entry{}, fmt.Errorf("start daemon: %w", err)
 	}
 	_, _ = io.WriteString(hubLog, daemonLaunchBanner(child.pid))
-	cleanupProvider := providerConfig.transferToChild()
+	cleanupProvider := providerConfig.TransferToChild()
 	// The child holds its own descriptor from here on.
 	dlog.close()
 	exited := make(chan error, 1)
@@ -1224,7 +1232,7 @@ func validateProviderCredentials(provider, model string, reg *hubcore.ProviderRe
 	}
 	r := reg.Get()
 	if err := r.ProviderError(name); err != nil {
-		return wireRefusal(appwire.HubLaunchError, err)
+		return hubcore.WireRefusal(appwire.HubLaunchError, err)
 	}
 	// The launch's model arrives as launchconfig materialized it:
 	// provider-qualified (cmdutil.ModelRef.Qualified()). Strip this
@@ -1245,7 +1253,7 @@ func validateProviderCredentials(provider, model string, reg *hubcore.ProviderRe
 		// verdict against the instance's live roster.
 		res, err := r.ResolveGateCredential(name, model)
 		if err != nil {
-			return wireRefusal(appwire.HubLaunchError, err)
+			return hubcore.WireRefusal(appwire.HubLaunchError, err)
 		}
 		switch res.Transport.Auth {
 		case registry.AuthNone, registry.AuthOptionalBearer:
@@ -1275,7 +1283,7 @@ func validateProviderCredentials(provider, model string, reg *hubcore.ProviderRe
 		// child's live-roster resolution.
 		res, err := r.ResolveGateCredential(name, model)
 		if err != nil {
-			return wireRefusal(appwire.HubLaunchError, err)
+			return hubcore.WireRefusal(appwire.HubLaunchError, err)
 		}
 		// The named launch's own judgment: its row's scheme and
 		// credential. A row pinned to none or optional-bearer
@@ -1387,19 +1395,12 @@ func (e *launchCredentialError) Error() string {
 
 // launchRefusal is the hub-launch refusal for err, keeping err in the chain.
 func launchRefusal(err error) error {
-	return wireRefusal(appwire.HubLaunchError, err)
+	return hubcore.WireRefusal(appwire.HubLaunchError, err)
 }
 
+// envToMap forwards to hubcore.EnvToMap until excluded test suites migrate.
 func envToMap(env []string) map[string]string {
-	out := make(map[string]string, len(env))
-	for _, kv := range env {
-		key, value, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		out[key] = value
-	}
-	return out
+	return hubcore.EnvToMap(env)
 }
 
 // launchCheckWaitError says which way a launch-check that never produced a
@@ -1572,7 +1573,7 @@ func listEvenerLaunchModelContract(ctx context.Context, evenerBinary string, env
 }
 
 func redactEnvSecrets(text string, env []string) string {
-	for key, value := range envToMap(env) {
+	for key, value := range hubcore.EnvToMap(env) {
 		if !isSensitiveEnvKey(key) || len(value) < 8 {
 			continue
 		}

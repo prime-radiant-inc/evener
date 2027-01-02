@@ -101,12 +101,12 @@ func TestRetainedProviderCopyPublishesItsOriginal(t *testing.T) {
 	if err := reg.Reload(); err == nil {
 		t.Fatal("invalid edit loaded")
 	}
-	child, err := prepareChildProviderConfig(original, false, reg, nil)
+	child, err := hubcore.PrepareChildProviderConfig(original, false, reg, nil, spawnChildProviderFileOps())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(child.cleanup)
-	assertPublishesSecrets(t, child.environment(launchconfig.EnvInputs{ProvidersConfigPath: child.path}), original, child.path, filepath.Join(filepath.Dir(original), "credentials.toml"))
+	t.Cleanup(child.Cleanup)
+	assertPublishesSecrets(t, child.Environment(launchconfig.EnvInputs{ProvidersConfigPath: child.Path}), original, child.Path, filepath.Join(filepath.Dir(original), "credentials.toml"))
 }
 
 // A providers.toml that has never loaded gives its children no user layer, and
@@ -127,12 +127,12 @@ func TestNeverLoadedProviderFilePublishesItsOriginal(t *testing.T) {
 				t.Cleanup(func() { spawnMkdirTemp = old })
 				spawnMkdirTemp = func(string, string) (string, error) { return "", mkdirErr }
 			}
-			child, err := prepareChildProviderConfig(original, false, reg, nil)
+			child, err := hubcore.PrepareChildProviderConfig(original, false, reg, nil, spawnChildProviderFileOps())
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(child.cleanup)
-			raw := child.environment(launchconfig.EnvInputs{ProvidersConfigPath: child.path, NoUserLayer: child.noUserLayer})
+			t.Cleanup(child.Cleanup)
+			raw := child.Environment(launchconfig.EnvInputs{ProvidersConfigPath: child.Path, NoUserLayer: child.NoUserLayer})
 			assertPublishesSecrets(t, raw, original, filepath.Join(filepath.Dir(original), "credentials.toml"))
 			var authored []string
 			for _, inst := range loadChildRegistry(t, raw).Instances() {
@@ -640,12 +640,12 @@ func TestRetainedProviderSnapshotSurvivesDifferentChildWorkingDirectory(t *testi
 	if err := reg.Reload(); err == nil {
 		t.Fatal("invalid edit loaded")
 	}
-	child, err := prepareChildProviderConfig(relative, false, reg, nil)
+	child, err := hubcore.PrepareChildProviderConfig(relative, false, reg, nil, spawnChildProviderFileOps())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer child.cleanup()
-	path := child.path
+	defer child.Cleanup()
+	path := child.Path
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(t.TempDir(), path)
 	}

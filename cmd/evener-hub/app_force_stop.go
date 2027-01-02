@@ -389,7 +389,7 @@ func (r *forceStopRun) persistRecovery() error {
 	if err == nil {
 		return nil
 	}
-	refusal := wireRefusal(appwire.Unavailable, fmt.Errorf("%w: %w", errPersistSessionRecovery, err))
+	refusal := hubcore.WireRefusal(appwire.Unavailable, fmt.Errorf("%w: %w", errPersistSessionRecovery, err))
 	if !committed {
 		// Nothing committed and nothing signaled, so this refusal canceled
 		// nothing: like every other such refusal it stays admission-neutral

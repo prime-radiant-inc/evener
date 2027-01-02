@@ -136,10 +136,10 @@ func TestAuthApiKeySetBroadcastEchoesOriginClientId(t *testing.T) {
 // auth controller, with the token exchange scripted and the auth record
 // unreadable once it is saved: the shape statusAfterWrite produces when its
 // OAuth record write applied but the status read after it failed (Provider
-// named, ActiveSource never actually read), wrapped in writeApplied. The
+// named, ActiveSource never actually read), wrapped in hubcore.WriteApplied. The
 // broadcast that follows must be the no-data form - no provider or
 // activeSource key at all - never the fabricated pair of a real provider
-// beside an empty activeSource a naive writeDidApply(err) gate would announce
+// beside an empty activeSource a naive hubcore.WriteDidApply(err) gate would announce
 // as fact. It sends its own OriginClientId and requires that it is NOT
 // echoed: an id-bearing provider-less broadcast would be indistinguishable
 // from a provider-instance echo, so it could consume an instance mutation's

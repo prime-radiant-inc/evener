@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"math/rand/v2"
 	"os"
@@ -1635,5 +1636,779 @@ func TestNavigationProjectLastActivityFallsBackToCreatedAt(t *testing.T) {
 	}
 	if want := []string{"updated-newest", "created-newest", "updated-old"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("lastActivity fallback order = %v, want %v", got, want)
+	}
+}
+
+// navigationCancellationInputs is a small fixture that reaches every
+// context-checked walk in a projection build: input validation, the input
+// clone (sources, live entries, every decoration map, pin assignments), pin
+// candidates, the duplicate-key merge, pin sections, and the location index.
+func navigationCancellationInputs() navigationBuildInputs {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	row := func(id string, children ...hubcore.TreeNode) hubcore.TreeNode {
+		return hubcore.TreeNode{ID: id, Title: id, Kind: "session", State: "idle", UpdatedAt: now, Children: children}
+	}
+	return navigationBuildInputs{
+		GenerationID: "generation",
+		Revision:     1,
+		Sources: []hubapi.Source{
+			{ID: "source-a", Label: "A", Kind: "local", Online: true},
+			{ID: "source-b", Label: "B", Kind: "remote", Online: false},
+		},
+		LiveEntries:     []hubcore.LiveEntry{{SessionID: "session-live-a", Status: "active"}},
+		Live:            map[string]bool{"session-live-a": true},
+		Renameable:      map[string]bool{"session-live-a": true},
+		SessionFavorite: map[string]bool{"session-live-a": true},
+		ProjectFavorite: map[string]bool{"project-a": true},
+		PinSections:     []hubcore.PinSection{{ID: "pins", Name: "Pins"}, {ID: "other", Name: "Other"}},
+		PinAssignments: map[hubcore.ArchiveKey]hubcore.SessionPin{
+			hubcore.SessionPinKey("", "session-live-a"): {SessionID: "session-live-a", SectionID: "pins"},
+			hubcore.SessionPinKey("", "session-live-b"): {SessionID: "session-live-b", SectionID: "missing"},
+		},
+		Tree: hubcore.Tree{
+			Live: []hubcore.TreeNode{
+				row("session-live-a", hubcore.TreeNode{ID: "child-a", Title: "child", Kind: "subagent", State: "idle", UpdatedAt: now}),
+				row("session-live-b"),
+			},
+			NeedsYou: []hubcore.TreeNode{row("session-need-a")},
+			Projects: []hubcore.TreeProject{
+				{Key: "project-a", Name: "a", Current: []hubcore.TreeNode{row("session-project-a")}},
+				{Key: "project-a", Name: "a-two", Current: []hubcore.TreeNode{row("session-project-b")}},
+				{Key: "project-run", Name: "run", Current: []hubcore.TreeNode{row("session-run-a")}},
+			},
+			ArchivedProjects: []hubcore.TreeProject{
+				{Key: "project-z", Name: "z", IsArchived: true, Current: []hubcore.TreeNode{row("session-archived-a")}},
+			},
+		},
+	}
+}
+
+// A projection build cancelled at any of its context checks must surface the
+// cancellation as the build's error: no walk may swallow it and still hand back
+// a projection. Sweeping every check count a full build makes — measured
+// first, so the test never carries a hand-calibrated flip point — pins that
+// property across all of them at once.
+func TestNavigationProjectionBuildSurfacesCancellationAtEveryCheck(t *testing.T) {
+	t.Parallel()
+	inputs := navigationCancellationInputs()
+	counting := &cancelAfterChecksContext{Context: context.Background(), limit: math.MaxInt32}
+	if _, err := buildNavigationProjection(counting, inputs); err != nil {
+		t.Fatalf("uncancelled build: %v", err)
+	}
+	total := counting.checks.Load()
+	if total < 1 {
+		t.Fatal("fixture made no context checks; the sweep would prove nothing")
+	}
+	for limit := int32(1); limit <= total; limit++ {
+		_, err := buildNavigationProjection(&cancelAfterChecksContext{Context: context.Background(), limit: limit}, inputs)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("build cancelled at check %d of %d returned %v, want the cancellation surfaced", limit, total, err)
+		}
+	}
+	// One check beyond everything a full build makes must never cancel.
+	if _, err := buildNavigationProjection(&cancelAfterChecksContext{Context: context.Background(), limit: total + 1}, inputs); err != nil {
+		t.Fatalf("build under a never-reached cancellation limit failed: %v", err)
+	}
+}
+
+// The section fitter keeps a page under the response byte ceiling by dropping
+// whole trailing rows. Every rendered label is already bounded by the
+// projector, but State passes through from the source, so rows only a
+// misbehaving daemon could send are the shape that reaches the ceiling; the
+// fitter must still answer a deterministic leading prefix, never an
+// oversized page.
+func TestNavigationSectionDropsTrailingRowsWhenOverTheResponseBudget(t *testing.T) {
+	t.Parallel()
+	rows := make([]hubcore.TreeNode, maxNavigationSectionRows)
+	state := strings.Repeat("s", 45_000)
+	for index := range rows {
+		rows[index] = hubcore.TreeNode{ID: fmt.Sprintf("session-%03d", index), Kind: "session", State: state}
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: "generation", Tree: hubcore.Tree{Live: rows}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := projection.LivePage(0, maxNavigationSectionRows)
+	if !page.Truncated {
+		t.Fatal("an over-budget section page is not marked truncated")
+	}
+	if len(page.Sessions) == 0 || len(page.Sessions) >= len(rows) {
+		t.Fatalf("rows=%d of %d, want a non-empty leading prefix", len(page.Sessions), len(rows))
+	}
+	if got, want := page.Remaining, len(rows)-len(page.Sessions); got != want {
+		t.Fatalf("remaining=%d, want the %d dropped rows", got, want)
+	}
+	for index, row := range page.Sessions {
+		if got, want := row.SessionID, fmt.Sprintf("session-%03d", index); got != want {
+			t.Fatalf("row %d = %q, want %q: the prefix must keep source order", index, got, want)
+		}
+	}
+	encoded, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > maxNavigationResponseBytes {
+		t.Fatalf("fitted section encodes to %d bytes, want at most %d", len(encoded), maxNavigationResponseBytes)
+	}
+}
+
+// The project detail carries two tiers in one envelope, so its fitter spends
+// one node budget across both: the current tier is served first and the
+// recent tier inherits whatever budget is left, with every dropped row counted
+// in its tier's remaining.
+func TestNavigationProjectDetailTruncatesAcrossTiersWhenOverBudget(t *testing.T) {
+	t.Parallel()
+	rows := func(prefix string) []hubcore.TreeNode {
+		rows := make([]hubcore.TreeNode, maxNavigationSectionRows)
+		state := strings.Repeat("s", 21_000)
+		for index := range rows {
+			rows[index] = hubcore.TreeNode{ID: fmt.Sprintf("%s-%03d", prefix, index), Kind: "session", State: state}
+		}
+		return rows
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation",
+		Tree: hubcore.Tree{Projects: []hubcore.TreeProject{{
+			Key:     "project",
+			Name:    "project",
+			Current: rows("current"),
+			Recent:  rows("recent"),
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource, ok := projection.Project("", "project", "")
+	if !ok {
+		t.Fatal("project missing")
+	}
+	if !resource.Truncated {
+		t.Fatal("an over-budget project detail is not marked truncated")
+	}
+	served := len(resource.Current.Sessions) + len(resource.Recent.Sessions)
+	if served == 0 || served >= 2*maxNavigationSectionRows {
+		t.Fatalf("served rows=%d, want a non-empty prefix under both tiers' caps", served)
+	}
+	if got, want := resource.Current.Remaining+resource.Recent.Remaining, 2*maxNavigationSectionRows-served; got != want {
+		t.Fatalf("remaining=%d, want the %d dropped rows", got, want)
+	}
+	if len(resource.Current.Sessions) < len(resource.Recent.Sessions) {
+		t.Fatalf("current=%d recent=%d: the current tier must be served first", len(resource.Current.Sessions), len(resource.Recent.Sessions))
+	}
+	encoded, err := json.Marshal(resource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > maxNavigationResponseBytes {
+		t.Fatalf("fitted project detail encodes to %d bytes, want at most %d", len(encoded), maxNavigationResponseBytes)
+	}
+}
+
+// The archived page fitter can cut a subtree in the middle: the row that
+// survives keeps its already-admitted children and reports the rest through
+// omitted_descendants. Nested forks make the cut land inside a chain, so the
+// accounting has to fold whole omitted subtrees, not just count rows.
+func TestNavigationArchivedPageReportsPartiallyOmittedForks(t *testing.T) {
+	t.Parallel()
+	const grandchildren = 120
+	// State is the one field the projector passes through unbounded, so it is
+	// the lever that pushes the page over the byte budget: 242 nodes of ~12 KB
+	// far exceed the 2 MB response ceiling and force a mid-subtree cut.
+	grandchild := func(index int) hubcore.TreeNode {
+		return hubcore.TreeNode{
+			ID:    fmt.Sprintf("fork-%03d", index),
+			Title: fmt.Sprintf("fork-%03d", index),
+			Kind:  "fork",
+			State: strings.Repeat("s", 12_000),
+			Children: []hubcore.TreeNode{{
+				ID:    fmt.Sprintf("fork-%03d-a", index),
+				Title: fmt.Sprintf("fork-%03d-a", index),
+				Kind:  "fork",
+				State: strings.Repeat("s", 12_000),
+			}},
+		}
+	}
+	chain := make([]hubcore.TreeNode, grandchildren)
+	for index := range chain {
+		chain[index] = grandchild(index)
+	}
+	root := hubcore.TreeNode{
+		ID: "continuation", Title: "continuation", Kind: "session", State: "ended",
+		UpdatedAt: time.Unix(200, 0).UTC(),
+		Children: []hubcore.TreeNode{{
+			ID: "chain", Title: "chain", Kind: "fork",
+			State:    strings.Repeat("s", 12_000),
+			Children: chain,
+		}},
+	}
+	total := 2 + 2*grandchildren
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation",
+		Tree: hubcore.Tree{Projects: []hubcore.TreeProject{{
+			Key:      "project",
+			Name:     "project",
+			Archived: []hubcore.TreeNode{root},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := projection.ArchivedList(t.Context(), navigationArchivedListRequest{Hint: navigationResourceProjects, ProjectKey: "project", Limit: maxNavigationSectionRows})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Sessions) != 1 || page.Sessions[0].Ref != "local:continuation" {
+		t.Fatalf("archived page rows = %+v, want the single continuation root", page.Sessions)
+	}
+	forkChain := page.Sessions[0].Children
+	if len(forkChain) != 1 || forkChain[0].Ref != "local:chain" {
+		t.Fatalf("continuation children = %+v, want the single fork chain", forkChain)
+	}
+	kept := forkChain[0].Children
+	if len(kept) == 0 || len(kept) >= grandchildren {
+		t.Fatalf("chain kept %d of %d children, want a partial mid-subtree prefix", len(kept), grandchildren)
+	}
+	if last := kept[len(kept)-1]; last.OmittedDescendants == 0 {
+		t.Fatalf("the last kept grandchild reports %d omitted descendants, want the rest of its own subtree", last.OmittedDescendants)
+	}
+	assertArchivedForkAccounting(t, page.Sessions, total)
+	if size := navigationEncodedSize(page.Sessions); size > maxNavigationResponseBytes {
+		t.Fatalf("fitted archived rows encode to %d bytes, want at most %d", size, maxNavigationResponseBytes)
+	}
+}
+
+// Every refusal a projection read can answer is a structural error or a
+// false ok: an unknown section, project, location or kind never falls back to
+// a sibling resource, and a pin-section read by its key ID still resolves.
+func TestNavigationResourceReadsRefuseUnknownSelectors(t *testing.T) {
+	t.Parallel()
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation",
+		Tree: hubcore.Tree{
+			// The pinned row rides a project tier: pin candidates come from
+			// the retained pin-candidate rows and project tiers, never from the
+			// live section alone.
+			Projects: []hubcore.TreeProject{{Key: "project", Name: "project", Current: []hubcore.TreeNode{
+				{ID: "session-live", Title: "live", Kind: "session", State: "idle"},
+				{ID: "session-project", Title: "row", Kind: "session", State: "idle"},
+			}}},
+		},
+		PinSections: []hubcore.PinSection{{ID: "pins", Name: "Pins"}},
+		PinAssignments: map[hubcore.ArchiveKey]hubcore.SessionPin{
+			hubcore.SessionPinKey("", "session-live"): {SessionID: "session-live", SectionID: "pins"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]func() error{
+		"unknown pin section": func() error {
+			_, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourcePinSection, SectionID: "missing"})
+			return err
+		},
+		"unknown project": func() error {
+			_, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourceProject, ProjectKey: "missing"})
+			return err
+		},
+		"unknown location": func() error {
+			_, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourceLocation, ID: "local:missing"})
+			return err
+		},
+		"unknown resource kind": func() error {
+			_, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourceKind("bogus")})
+			return err
+		},
+		"unknown catalog": func() error {
+			_, err := projection.CatalogPage(navigationResourceKind("bogus"), 0, maxNavigationCatalogRows)
+			return err
+		},
+		"unknown project page key": func() error {
+			_, err := projection.ProjectPage("", "missing", "current", 0, maxNavigationSectionRows, "")
+			return err
+		},
+		"unknown project page tier": func() error {
+			_, err := projection.ProjectPage("", "project", "bogus", 0, maxNavigationSectionRows, "")
+			return err
+		},
+	} {
+		if err := read(); err == nil {
+			t.Errorf("%s: read succeeded, want a refusal", name)
+		}
+	}
+	if _, ok := projection.PinSectionPage("missing", 0, maxNavigationSectionRows); ok {
+		t.Error("unknown pin section page returned ok")
+	}
+	if _, ok := projection.Location("local:missing"); ok {
+		t.Error("unknown location returned ok")
+	}
+	if _, ok := projection.Project("", "missing", ""); ok {
+		t.Error("unknown project detail returned ok")
+	}
+	// A project in the active catalog is invisible to a read that names
+	// another catalog: a catalog narrows, it never falls through.
+	if _, ok := projection.Project(navigationResourceArchivedProjects, "project", ""); ok {
+		t.Error("active project answered an archived-catalog read")
+	}
+	// A pin-section read without its SectionID falls back to the key's ID.
+	section, _, err := projection.Resource(navigationResourceKey{Kind: navigationResourcePinSection, ID: "pins"})
+	if err != nil {
+		t.Fatalf("pin section read by key ID: %v", err)
+	}
+	rows, ok := section.(hubapi.NavigationSectionResource)
+	if !ok || len(rows.Sessions) != 1 || rows.Sessions[0].Ref != "local:session-live" {
+		t.Fatalf("pin section by key ID = %#v, want the pinned live row", section)
+	}
+	// A value outside the revision-stamping switch passes through untouched.
+	if got := navigationResourceWithRevision(42, 9); got != any(42) {
+		t.Fatalf("revision stamping touched an unknown value: %#v", got)
+	}
+}
+
+// An alias location is only as good as the ref it is asked for: a malformed
+// ref refuses rather than minting a location for an identity no client can
+// read back.
+func TestNavigationAliasLocationRefusesMalformedRefs(t *testing.T) {
+	t.Parallel()
+	root := hubapi.NavigationSessionLocation{GenerationID: "generation", Revision: 1, Ref: "local:root", Session: &hubapi.NavigationSessionSummary{Project: "project"}}
+	if _, ok := navigationAliasLocation("bad ref", "subagent", root); ok {
+		t.Fatal("malformed alias ref produced a location")
+	}
+}
+
+// A fitted page never answers zero rows while it still owes data: the client
+// would treat the empty page as the end of the list.
+func TestValidateNavigationPageProgressRejectsEmptyRowsWithRemaining(t *testing.T) {
+	t.Parallel()
+	err := validateNavigationPageProgress(navigationResourceLive, hubapi.NavigationSectionResource{Remaining: 3})
+	if _, ok := errors.AsType[navigationPageProgressInvariantError](err); !ok {
+		t.Fatalf("error = %v, want the page progress invariant", err)
+	}
+}
+
+// The fitting search probes candidate budgets; a probe that fails must fail
+// the whole search from whichever loop issued it — the doubling walk up, the
+// doubling walk down, and the binary refinement between them.
+func TestNavigationFittingBudgetPropagatesProbeErrorsFromEverySearchLoop(t *testing.T) {
+	t.Parallel()
+	probeFailure := errors.New("probe failed")
+	// nodes=8, maxBytes=100, fullBytes=200 lands the first guess at 4.
+	counting := func(failAt int32) func(int) (int, error) {
+		var calls int32
+		return func(int) (int, error) {
+			if calls++; calls >= failAt {
+				return 0, probeFailure
+			}
+			return 1, nil // small probes fit; large-budget probes are made to fail instead
+		}
+	}
+	// Second probe: inside the upward doubling loop after the guess fits.
+	if _, err := navigationFittingBudget(8, 100, 200, counting(2)); !errors.Is(err, probeFailure) {
+		t.Fatalf("upward loop error = %v, want the probe's error", err)
+	}
+	// nodes=8, maxBytes=100, fullBytes=400 lands the first guess at 2, which
+	// does not fit; the second probe runs inside the downward doubling loop.
+	var calls int32
+	nothingFitsUntil := func(int) (int, error) {
+		if calls++; calls >= 2 {
+			return 0, probeFailure
+		}
+		return 101, nil
+	}
+	if _, err := navigationFittingBudget(8, 100, 400, nothingFitsUntil); !errors.Is(err, probeFailure) {
+		t.Fatalf("downward loop error = %v, want the probe's error", err)
+	}
+	// Fourth probe: the upward loop converged (guess 4, then 5, then 7) and the
+	// binary refinement probes the middle next.
+	if _, err := navigationFittingBudget(8, 100, 200, counting(4)); !errors.Is(err, probeFailure) {
+		t.Fatalf("binary search error = %v, want the probe's error", err)
+	}
+}
+
+// Pin rows inside one section keep a total order: recency first, then the
+// canonical ref, then the bare ID — so two rows that share an instant and a
+// ref still order by ID instead of racing on sort stability.
+func TestNavigationPinSectionRowsOrderByUpdateThenRefThenID(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_700_000_000, 0).UTC()
+	rows := []hubcore.TreeNode{
+		{ID: "b", Ref: "local:same", Title: "b", Kind: "session", State: "idle", UpdatedAt: now},
+		{ID: "a", Ref: "local:same", Title: "a", Kind: "session", State: "idle", UpdatedAt: now},
+		{ID: "old", Ref: "local:old", Title: "old", Kind: "session", State: "idle", UpdatedAt: now.Add(-time.Hour)},
+		{ID: "newest", Ref: "local:newest", Title: "newest", Kind: "session", State: "idle", UpdatedAt: now.Add(time.Hour)},
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{
+		GenerationID: "generation",
+		Tree:         hubcore.Tree{Projects: []hubcore.TreeProject{{Key: "project", Name: "project", Current: rows}}},
+		PinSections:  []hubcore.PinSection{{ID: "pins", Name: "Pins"}},
+		// The assignment is keyed by the (source, session id) pair a row's
+		// canonical ref spells, so the two rows sharing a ref share one pin.
+		PinAssignments: map[hubcore.ArchiveKey]hubcore.SessionPin{
+			hubcore.SessionPinKey("local", "same"):   {SectionID: "pins"},
+			hubcore.SessionPinKey("local", "old"):    {SectionID: "pins"},
+			hubcore.SessionPinKey("local", "newest"): {SectionID: "pins"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, ok := projection.PinSectionPage("pins", 0, maxNavigationSectionRows)
+	if !ok {
+		t.Fatal("pin section missing")
+	}
+	var gotRefs []string
+	for _, row := range page.Sessions {
+		gotRefs = append(gotRefs, row.Ref)
+	}
+	if want := []string{"local:newest", "local:same", "local:same", "local:old"}; !slices.Equal(gotRefs, want) {
+		t.Fatalf("pin order = %v, want %v", gotRefs, want)
+	}
+	// Two rows that share an instant and a ref differ only in their bare IDs;
+	// the wire summary cannot tell them apart, so the tiebreak is pinned on
+	// the section's own rows.
+	var section *navigationPinSection
+	for index := range projection.pinSections {
+		if projection.pinSections[index].id == "pins" {
+			section = &projection.pinSections[index]
+		}
+	}
+	if section == nil {
+		t.Fatal("pin section missing from the projection")
+	}
+	var gotIDs []string
+	for _, row := range section.rows {
+		gotIDs = append(gotIDs, row.ID)
+	}
+	if want := []string{"newest", "a", "b", "old"}; !slices.Equal(gotIDs, want) {
+		t.Fatalf("pin row order = %v, want %v", gotIDs, want)
+	}
+}
+
+// Cloning navigation inputs must own every decoration map, so a later roster
+// or favorites refresh cannot rewrite a projection built from an earlier
+// capture.
+func TestCloneNavigationInputsOwnsDecorationMaps(t *testing.T) {
+	t.Parallel()
+	inputs := navigationBuildInputs{
+		GenerationID:    "generation",
+		Sources:         []hubapi.Source{{ID: "source", Label: "before", Kind: "local"}},
+		Live:            map[string]bool{"session-a": true},
+		Renameable:      map[string]bool{"session-a": true},
+		SessionFavorite: map[string]bool{"session-a": true},
+		ProjectFavorite: map[string]bool{"project-a": true},
+		PinSections:     []hubcore.PinSection{{ID: "pins", Name: "Pins"}},
+		PinAssignments: map[hubcore.ArchiveKey]hubcore.SessionPin{
+			hubcore.SessionPinKey("", "session-a"): {SessionID: "session-a", SectionID: "pins"},
+		},
+	}
+	clone, err := cloneNavigationInputs(t.Context(), inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs.Sources[0].Label = "after"
+	delete(inputs.Live, "session-a")
+	delete(inputs.Renameable, "session-a")
+	delete(inputs.SessionFavorite, "session-a")
+	delete(inputs.ProjectFavorite, "project-a")
+	inputs.PinSections[0].Name = "After"
+	delete(inputs.PinAssignments, hubcore.SessionPinKey("", "session-a"))
+	if clone.Sources[0].Label != "before" {
+		t.Fatal("clone shares the sources slice with its input")
+	}
+	if !clone.Live["session-a"] || !clone.Renameable["session-a"] || !clone.SessionFavorite["session-a"] || !clone.ProjectFavorite["project-a"] {
+		t.Fatal("clone shares a decoration map with its input")
+	}
+	if clone.PinSections[0].Name != "Pins" {
+		t.Fatal("clone shares the pin sections slice with its input")
+	}
+	if _, ok := clone.PinAssignments[hubcore.SessionPinKey("", "session-a")]; !ok {
+		t.Fatal("clone shares the pin assignment map with its input")
+	}
+}
+
+// The projector's own row limit and tier lookup are the inner guards under
+// every page: more rows than the limit mark the traversal truncated, and a
+// tier the tree cannot name yields an empty page rather than a panic.
+func TestNavigationProjectorCapsRowsAndUnknownTiers(t *testing.T) {
+	t.Parallel()
+	rows := []hubcore.TreeNode{
+		{ID: "session-a", Kind: "session", State: "idle"},
+		{ID: "session-b", Kind: "session", State: "idle"},
+		{ID: "session-c", Kind: "session", State: "idle"},
+	}
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: "generation", Tree: hubcore.Tree{Live: rows}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projector := navigationProjector{projection: projection}
+	served := projector.projectNodes(rows, 2)
+	if len(served) != 2 || !projector.truncated {
+		t.Fatalf("rows=%d truncated=%v, want 2 rows and the truncation mark", len(served), projector.truncated)
+	}
+	empty, remaining := projector.projectTier(hubcore.TreeProject{Key: "project", Current: rows}, "bogus", 0, maxNavigationSectionRows, "")
+	if len(empty) != 0 || remaining != 0 {
+		t.Fatalf("unknown tier served %d rows with %d remaining, want an empty page", len(empty), remaining)
+	}
+}
+
+func idleSummarySession(title string) hubcore.TreeNode {
+	return hubcore.TreeNode{ID: "session-" + title, Title: title, Kind: "session", State: "idle"}
+}
+
+// The hub cuts the last agent message to one line at the wire's bound and
+// omits the field when the session has no message.
+func TestNavigationRowsCarryTheLastMessage(t *testing.T) {
+	finished := idleSummarySession("finished")
+	finished.LastMessage = "Three layouts are ready for review. I recommend B."
+	multiline := idleSummarySession("wide")
+	multiline.LastMessage = "## Summary\n\n" + strings.Repeat("It keeps the project first. ", 20)
+	silent := idleSummarySession("silent")
+	rows := liveNavigationRows(t, []hubcore.TreeNode{finished, multiline, silent})
+	if got, want := string(navigationSummaryJSONFields(t, rows[finished.ID])["last_message"]), `"Three layouts are ready for review. I recommend B."`; got != want {
+		t.Fatalf("finished row last_message on the wire = %s, want %s", got, want)
+	}
+	wide := rows[multiline.ID].LastMessage
+	if !strings.HasPrefix(wide, "## Summary It keeps the project first.") || strings.ContainsAny(wide, "\r\n") ||
+		utf8.RuneCountInString(wide) > appwire.MaxMessageExcerptRunes {
+		t.Fatalf("wide row last message = %q, want one line cut to %d runes", wide, appwire.MaxMessageExcerptRunes)
+	}
+	if message, carried := navigationSummaryJSONFields(t, rows[silent.ID])["last_message"]; carried {
+		t.Fatalf("a row with no message carries %s", message)
+	}
+}
+
+// The hub schema holds a row's last message to the excerpt the projector's cut
+// yields: one trimmed line of valid UTF-8 within the bound.
+func TestNavigationSchemaBoundsTheLastMessage(t *testing.T) {
+	session := navigationSchemaSession("local:schema-session", "schema-session")
+	session.LastMessage = strings.Repeat("é", appwire.MaxMessageExcerptRunes)
+	if !navigationSessionValueValid(session) {
+		t.Fatal("a last message at its bound was refused")
+	}
+	for name, message := range map[string]string{
+		"past its bound":  strings.Repeat("é", appwire.MaxMessageExcerptRunes+1),
+		"a line break":    "Three layouts\nare ready.",
+		"a leading space": " Three layouts are ready.",
+		"invalid UTF-8":   "ready\xff",
+	} {
+		session.LastMessage = message
+		if navigationSessionValueValid(session) {
+			t.Errorf("a last message with %s was accepted", name)
+		}
+	}
+}
+
+// Rows use model/list's family name for dated snapshots, bound long names,
+// and omit the field for sessions without a model.
+func TestNavigationRowsCarryTheModelName(t *testing.T) {
+	gpt := idleSummarySession("gpt")
+	gpt.Model = "gpt-5.6"
+	dated := idleSummarySession("dated")
+	dated.Model = "claude-opus-4-7-20260101"
+	long := idleSummarySession("long")
+	long.Model = strings.Repeat("m", maxNavigationLabelRunes+40)
+	unknown := idleSummarySession("unknown")
+	rows := liveNavigationRows(t, []hubcore.TreeNode{gpt, dated, long, unknown})
+	if got, want := string(navigationSummaryJSONFields(t, rows[gpt.ID])["model_name"]), `"Gpt 5.6"`; got != want {
+		t.Fatalf("model_name on the wire = %s, want %s", got, want)
+	}
+	if got, want := rows[dated.ID].ModelName, prettifyModelDisplayName(dated.Model); got != want || got != "Claude Opus 4 7" {
+		t.Fatalf("dated model name = %q, want the picker's %q", got, want)
+	}
+	if got := utf8.RuneCountInString(rows[long.ID].ModelName); got != maxNavigationLabelRunes {
+		t.Fatalf("long model name has %d runes, want the %d-rune label bound", got, maxNavigationLabelRunes)
+	}
+	if name, carried := navigationSummaryJSONFields(t, rows[unknown.ID])["model_name"]; carried {
+		t.Fatalf("a row with no model carries %s", name)
+	}
+}
+
+// The hub schema holds a row's model name to the label bound the projector
+// cuts it to.
+func TestNavigationSchemaBoundsTheModelName(t *testing.T) {
+	session := navigationSchemaSession("local:schema-session", "schema-session")
+	session.ModelName = strings.Repeat("é", maxNavigationLabelRunes)
+	if !navigationSessionValueValid(session) {
+		t.Fatal("a model name at its bound was refused")
+	}
+	session.ModelName = strings.Repeat("é", maxNavigationLabelRunes+1)
+	if navigationSessionValueValid(session) {
+		t.Fatal("a model name past its bound was accepted")
+	}
+}
+
+// A root's row carries its whole tree's tally though subagents have no rows:
+// the tally is the daemon's count, not the rows' (S3, Review Focus 5). A root
+// with no subagents carries no key.
+func TestNavigationRowsCarryTheWholeTreesSubagentTally(t *testing.T) {
+	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{
+		{ID: "01ROOT", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
+		{ID: "01QUIET", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}},
+	}
+	var childIDs []string
+	for i := range 60 {
+		childID := fmt.Sprintf("01CHILD%02d", i)
+		childIDs = append(childIDs, childID)
+		metas = append(metas, schema.SessionMeta{
+			ID: childID, CreatedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Duration(i) * time.Second),
+			ParentSessionID: "01ROOT", IsSubagent: true, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"},
+		})
+	}
+	tally := appwire.SubagentTally{Running: 2, Failed: 1, Done: 57}
+	live := []hubcore.LiveEntry{
+		{PID: 1, SessionID: "01ROOT", Status: appwire.ThreadStatusActive, RunningSubagentIDs: childIDs, Subagents: tally},
+		{PID: 2, SessionID: "01QUIET", Status: appwire.ThreadStatusIdle},
+	}
+	rows := liveNavigationRows(t, buildTreeAtResolved(metas, live, nil, now).Live)
+	root := rows["01ROOT"]
+	if len(root.Children) != 0 {
+		t.Fatalf("root row carries %d children, want none: subagents have no rows", len(root.Children))
+	}
+	if want := (hubapi.NavigationSubagentTally{Running: 2, Failed: 1, Done: 57}); root.Subagents == nil || *root.Subagents != want {
+		t.Fatalf("root tally = %+v, want %+v", root.Subagents, want)
+	}
+	if _, present := navigationSummaryJSONFields(t, rows["01QUIET"])["subagents"]; present {
+		t.Fatal("a root with no subagents carries the subagents key")
+	}
+}
+
+// A tally the schema would refuse, which only a malformed daemon answer can
+// carry, is dropped from the row instead of failing the whole resource.
+func TestNavigationRowsDropAMalformedSubagentTally(t *testing.T) {
+	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
+	metas := []schema.SessionMeta{{ID: "01ROOT", CreatedAt: now.Add(-time.Hour), UpdatedAt: now, EnvInfo: schema.EnvironmentInfo{WorkingDir: "/projects/evener"}}}
+	live := []hubcore.LiveEntry{{PID: 1, SessionID: "01ROOT", Status: appwire.ThreadStatusActive, Subagents: appwire.SubagentTally{Running: 2, Failed: -1}}}
+	if root, listed := liveNavigationRows(t, buildTreeAtResolved(metas, live, nil, now).Live)["01ROOT"]; !listed || root.Subagents != nil {
+		t.Fatalf("root row = %+v (listed %v), want it listed with no tally", root, listed)
+	}
+}
+
+// The hub schema refuses a tally the codec would refuse.
+func TestNavigationSchemaRefusesANegativeSubagentCount(t *testing.T) {
+	session := navigationSchemaSession("local:schema-session", "schema-session")
+	session.Subagents = &hubapi.NavigationSubagentTally{Running: 1}
+	if !navigationSessionValueValid(session) {
+		t.Fatal("a valid tally was refused")
+	}
+	session.Subagents = &hubapi.NavigationSubagentTally{Failed: -1}
+	if navigationSessionValueValid(session) {
+		t.Fatal("a negative subagent count was accepted")
+	}
+	session.Subagents = &hubapi.NavigationSubagentTally{Done: int(maxNavigationSafeInteger)}
+	if !navigationSessionValueValid(session) {
+		t.Fatal("a count at the largest safe integer was refused")
+	}
+	session.Subagents = &hubapi.NavigationSubagentTally{Done: int(maxNavigationSafeInteger) + 1}
+	if navigationSessionValueValid(session) {
+		t.Fatal("a count past the largest safe integer was accepted")
+	}
+}
+
+// A cloned summary owns its tally: a row handed to one reader cannot change
+// another's.
+func TestCloneNavigationSummaryOwnsTheSubagentTally(t *testing.T) {
+	original := hubapi.NavigationSessionSummary{Subagents: &hubapi.NavigationSubagentTally{Running: 1, Failed: 2, Done: 3}}
+	clone := cloneNavigationSummary(original)
+	original.Subagents.Failed = 9
+	if clone.Subagents == nil || *clone.Subagents != (hubapi.NavigationSubagentTally{Running: 1, Failed: 2, Done: 3}) {
+		t.Fatalf("clone tally = %+v, want its own copy", clone.Subagents)
+	}
+}
+
+// liveNavigationRows projects rows onto the Live section and returns them by session
+// ID, after proving the section passes the hub's own schema.
+func liveNavigationRows(t *testing.T, rows []hubcore.TreeNode) map[string]hubapi.NavigationSessionSummary {
+	t.Helper()
+	projection, err := buildNavigationProjection(t.Context(), navigationBuildInputs{GenerationID: "generation", Revision: 1, Tree: hubcore.Tree{Live: rows}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := navigationResourceKey{Kind: navigationResourceLive, Limit: 50}
+	section := projection.LivePage(0, 50)
+	if _, err := normalizeNavigationResource(key, section); err != nil {
+		t.Fatalf("live section rejected by the hub schema: %v", err)
+	}
+	out := make(map[string]hubapi.NavigationSessionSummary, len(section.Sessions))
+	for _, row := range section.Sessions {
+		out[row.SessionID] = row
+	}
+	return out
+}
+
+// A live session's task-list progress reaches its row as the facts the task
+// line shows (S13a, "Task 4 of 7 · Fix the settle/drain race"): the counts,
+// and the first task in progress cut to the label bound. A session with an
+// empty list, or whose daemon cannot read its task state, carries no tasks
+// record at all.
+func TestNavigationProjectionCarriesTaskProgress(t *testing.T) {
+	long := strings.Repeat("é", maxNavigationLabelRunes+10)
+	rows := liveNavigationRows(t, []hubcore.TreeNode{
+		{ID: "session-planned", Title: "planned", Kind: "session", State: "active", Tasks: &appwire.TaskAggregate{
+			Total: 7, Done: 2, Cancelled: 1, Remaining: 4, Current: &appwire.TaskSummary{ID: 4, Description: "Fix the settle/drain race"},
+		}},
+		{ID: "session-between", Title: "between tasks", Kind: "session", State: "idle", Tasks: &appwire.TaskAggregate{Total: 2, Done: 1, Remaining: 1}},
+		{ID: "session-long", Title: "long task", Kind: "session", State: "active", Tasks: &appwire.TaskAggregate{
+			Total: 1, Remaining: 1, Current: &appwire.TaskSummary{ID: 1, Description: long},
+		}},
+		{ID: "session-empty", Title: "empty list", Kind: "session", State: "idle", Tasks: &appwire.TaskAggregate{}},
+		{ID: "session-unknown", Title: "unknown", Kind: "session", State: "idle"},
+	})
+
+	want := map[string]*hubapi.NavigationTaskProgress{
+		"session-planned": {Total: 7, Done: 2, Cancelled: 1, CurrentID: 4, Current: "Fix the settle/drain race"},
+		"session-between": {Total: 2, Done: 1},
+		"session-empty":   nil,
+		"session-unknown": nil,
+	}
+	for id, tasks := range want {
+		if got := rows[id].Tasks; !reflect.DeepEqual(got, tasks) {
+			t.Errorf("%s tasks = %+v, want %+v", id, got, tasks)
+		}
+	}
+	cut := rows["session-long"].Tasks
+	if cut == nil || cut.CurrentID != 1 || utf8.RuneCountInString(cut.Current) != maxNavigationLabelRunes || !strings.HasSuffix(cut.Current, "…") {
+		t.Fatalf("long current task = %+v, want it cut to %d runes", cut, maxNavigationLabelRunes)
+	}
+
+	planned := navigationSummaryJSONFields(t, rows["session-planned"])
+	if got, want := string(planned["tasks"]), `{"total":7,"done":2,"cancelled":1,"current_id":4,"current":"Fix the settle/drain race"}`; got != want {
+		t.Errorf("planned row tasks on the wire = %s, want %s", got, want)
+	}
+	for _, id := range []string{"session-empty", "session-unknown"} {
+		if tasks, ok := navigationSummaryJSONFields(t, rows[id])["tasks"]; ok {
+			t.Errorf("%s row carries tasks %s on the wire, want no tasks key", id, tasks)
+		}
+	}
+}
+
+// A daemon aggregate the schema would refuse is dropped from its row rather
+// than carried: one invalid summary would make the whole resource, every other
+// row in it included, unreadable. The row itself stays listed.
+func TestNavigationProjectionDropsTaskProgressTheSchemaRefuses(t *testing.T) {
+	rows := liveNavigationRows(t, []hubcore.TreeNode{
+		{ID: "session-oversettled", Title: "oversettled", Kind: "session", State: "active", Tasks: &appwire.TaskAggregate{Total: 2, Done: 2, Cancelled: 1}},
+		{ID: "session-negative", Title: "negative", Kind: "session", State: "active", Tasks: &appwire.TaskAggregate{Total: 3, Done: -1}},
+		{ID: "session-valid", Title: "valid", Kind: "session", State: "active", Tasks: &appwire.TaskAggregate{Total: 3, Done: 1, Remaining: 2}},
+	})
+	for _, id := range []string{"session-oversettled", "session-negative"} {
+		row, listed := rows[id]
+		if !listed || row.Tasks != nil {
+			t.Errorf("%s = %+v (listed %v), want the row listed without its task progress", id, row.Tasks, listed)
+		}
+	}
+	if got, want := rows["session-valid"].Tasks, (&hubapi.NavigationTaskProgress{Total: 3, Done: 1}); !reflect.DeepEqual(got, want) {
+		t.Errorf("valid row tasks = %+v, want %+v", got, want)
+	}
+}
+
+// The byte-budget fitter and the location index work on clones of a summary,
+// so a clone must own its task progress.
+func TestCloneNavigationSummaryOwnsTaskProgress(t *testing.T) {
+	original := hubapi.NavigationSessionSummary{Tasks: &hubapi.NavigationTaskProgress{Total: 2, Done: 1, CurrentID: 2, Current: "second"}}
+	clone := cloneNavigationSummary(original)
+	original.Tasks.Current = "mutated"
+	original.Tasks.Done = 2
+	if clone.Tasks == nil || clone.Tasks.Current != "second" || clone.Tasks.Done != 1 {
+		t.Fatalf("clone task progress = %+v, want its own copy", clone.Tasks)
 	}
 }

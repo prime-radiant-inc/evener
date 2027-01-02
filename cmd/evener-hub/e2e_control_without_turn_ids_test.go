@@ -2,18 +2,24 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/internal/e2ecap"
-
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/internal/e2ecap"
+	"primeradiant.com/evener/internal/testwait"
+	"primeradiant.com/evener/llm/registry"
+	"primeradiant.com/evener/test/e2e/fakellm"
 )
 
 func localInstanceIDForTestRef(ref string) string {
@@ -809,4 +815,835 @@ func readTranscriptTurns(ctx context.Context, client *appwire.Client, ref, items
 		cursor = page.NextCursor
 	}
 	return turns, nil
+}
+
+// TestE2E_SendPromptToARetiredSession reproduces the reported defect: with the
+// session's daemon exited, sending a prompt resumes the session but the prompt
+// is never delivered to it.
+//
+// The assertion is made at the model boundary, the only place that cannot lie:
+// if turn/start reached the session, the fake provider receives a request
+// carrying the prompt text. A receipt alone proves nothing.
+//
+// The daemon is retired through the daemon's own retirement authority
+// (evener/daemon/retire), which is the same exit an idle retirement produces
+// and leaves no recovery fence behind. The prompt is then sent at the two ends
+// of that exit: the moment retirement is accepted (the daemon is still alive
+// and retiring), and once the roster reports the daemon gone. Fixed sleeps only
+// sampled arbitrary offsets into the window -- and sampled them by wall-clock
+// timing, so on a slow machine they could miss the state they named -- while
+// these two are the deterministic ends of it.
+func TestE2E_SendPromptToARetiredSession(t *testing.T) {
+	stack, provider := startE2EHubStack(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+
+	client := stack.dialRPC(ctx, t)
+	ref := startSessionWithOpeningTurn(ctx, t, client, provider, stack)
+
+	// Each round retires the daemon and then sends a prompt at one of the two
+	// deterministic points in the resulting exit: waitGone false is "retirement
+	// was just accepted", and true is "the roster reports the daemon gone".
+	for round, waitGone := range []bool{false, true} {
+		prompt := fmt.Sprintf("EVENER-E2E-RETIRED-PROMPT-%d", round)
+
+		retired := retireDaemonUntilAccepted(ctx, t, client, ref)
+		t.Logf("round %d (waitGone=%v): retire accepted=%v phase=%q", round, waitGone, retired.Accepted, retired.Lifecycle.Phase)
+
+		if waitGone {
+			// Poll the roster rather than sleep: the send below must land after
+			// the exit is complete, and the roster is what says so.
+			if err := awaitDaemonGone(ctx, client, ref); err != nil {
+				t.Fatalf("round %d: the retired daemon never left the roster", round)
+			}
+		}
+
+		resp, startErr := clientRequest[appwire.TurnStartResponse](ctx, client, appwire.MethodTurnStart, appwire.TurnStartParams{
+			Ref:                ref,
+			ClientMutationID:   newMutationID(t),
+			ExpectedInstanceID: localInstanceIDForTestRef(ref),
+			Input:              []appwire.InputItem{{Type: "text", Text: prompt}},
+		})
+		t.Logf("round %d (waitGone=%v): turn/start err=%v disposition=%q threadID=%q", round, waitGone, startErr, resp.Receipt.Disposition, resp.Receipt.ThreadID)
+
+		// Decisive: the prompt must reach the model, whether or not the call
+		// above reported an error.
+		waitCtx, cancelWait := context.WithTimeout(ctx, 60*time.Second)
+		next, nextErr := provider.Next(waitCtx.Done())
+		cancelWait()
+		if nextErr != nil {
+			t.Fatalf("round %d (waitGone=%v): the prompt never reached the model (turn/start err=%v): %v", round, waitGone, startErr, nextErr)
+		}
+		if !next.Contains(prompt) {
+			t.Fatalf("round %d (waitGone=%v): the model request does not carry the prompt; messages:\n%s",
+				round, waitGone, strings.Join(next.Texts(), "\n"))
+		}
+		next.RespondToolCall("communicate", communicateArgs("done"))
+		awaitThread(ctx, t, client, ref, "the turn to finish", func(thread appwire.Thread) bool {
+			return thread.Status.Type != "active"
+		})
+	}
+}
+
+// residentIdentityForRef finds the resident daemon serving ref.
+func residentIdentityForRef(list appwire.DaemonListResponse, ref string) (appwire.DaemonIdentity, bool) {
+	want := localInstanceIDForTestRef(ref)
+	for _, resident := range list.Daemons {
+		if resident.Identity.Ref == ref || resident.Identity.Ref == "local:"+want {
+			return resident.Identity, true
+		}
+	}
+	return appwire.DaemonIdentity{}, false
+}
+
+// TestE2E_SendPromptAfterDaemonDiedMidTurn is the reported flow, in the state a
+// daemon that dies while a turn is in flight leaves behind: a durable pending
+// turn/start whose turn never finished.
+//
+// The claim under test is that the caller's NEW prompt runs once the session is
+// resumed. The resumed session keeps the dead turn's claim (the durable
+// snapshot names an ActiveTurnID, and that turn's own pending start owns it, so
+// load deliberately preserves it), and that must not cost the caller the
+// prompt.
+//
+// The assertion is made in two steps at the model boundary, the only place that
+// cannot lie, and it pins ORDER as well as delivery: the recovered prompt must
+// reach the model first and the user's new prompt after it. The recovered
+// turn's id was reserved before the crash, so it is the older of the two, and
+// the new prompt was admitted behind it.
+func TestE2E_SendPromptAfterDaemonDiedMidTurn(t *testing.T) {
+	stack, provider := startE2EHubStack(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	client := stack.dialRPC(ctx, t)
+
+	const (
+		deadPrompt = "EVENER-E2E-MIDTURN-DEAD"
+		newPrompt  = "EVENER-E2E-MIDTURN-NEW"
+	)
+
+	ref := startLiveThread(ctx, t, client, stack, deadPrompt)
+
+	// Round 1 arrives and is deliberately left unanswered: the turn is in
+	// flight when the daemon dies.
+	round1, err := provider.Next(ctx.Done())
+	if err != nil {
+		t.Fatalf("waiting for the first model request: %v", err)
+	}
+	if !round1.Contains(deadPrompt) {
+		t.Fatalf("the first model request does not carry the opening prompt; messages:\n%s", strings.Join(round1.Texts(), "\n"))
+	}
+
+	identity := residentDaemonIdentity(ctx, t, client, ref)
+	// SIGKILL, not a force stop: this is the ungraceful exit whose durable
+	// state (an active-turn claim, a pending start) the restore has to
+	// reconcile, and it leaves no recovery obligation behind.
+	t.Logf("killing daemon pid=%d mid-turn", identity.PID)
+	if err := daemonRetirementKillPID(identity.PID); err != nil {
+		t.Fatalf("kill daemon pid %d: %v", identity.PID, err)
+	}
+	// Wait for the roster to drop the killed daemon: the send below is only the
+	// reported flow once the hub reads this session as exited.
+	if err := awaitDaemonGone(ctx, client, ref); err != nil {
+		t.Fatal("the killed daemon never left the roster")
+	}
+
+	// The user's next prompt. This is the send the report is about.
+	resp, startErr := clientRequest[appwire.TurnStartResponse](ctx, client, appwire.MethodTurnStart, appwire.TurnStartParams{
+		Ref:                ref,
+		ClientMutationID:   newMutationID(t),
+		ExpectedInstanceID: localInstanceIDForTestRef(ref),
+		Input:              []appwire.InputItem{{Type: "text", Text: newPrompt}},
+	})
+	t.Logf("turn/start after the mid-turn kill: err=%v disposition=%q", startErr, resp.Receipt.Disposition)
+
+	// Ordering is the claim under test, not merely delivery. The resumed
+	// session's first model request must be the recovered (dead) prompt: that
+	// turn was reserved first -- its id has the lower sequence, minted before
+	// the crash -- and the user's new prompt was admitted behind it. A resume
+	// that runs them in the other order executes the user's latest words against
+	// the dead turn's state and leaves the stale prompt trailing after them,
+	// which is not what was promised.
+	//
+	// The assertion is on the NEWEST user message of each request, not
+	// Call.Contains. Contains searches the whole conversation, so the dead
+	// prompt replayed from round one satisfies it even when this round ran the
+	// new prompt. The newest user message is the one that names what the round
+	// actually ran, so the recovered prompt must be it and the new prompt, which
+	// has not run yet, must not be.
+	recoveredWaitCtx, cancelRecoveredWait := context.WithTimeout(ctx, 60*time.Second)
+	defer cancelRecoveredWait()
+	recovered, recoveredErr := provider.Next(recoveredWaitCtx.Done())
+	if recoveredErr != nil {
+		t.Fatalf("the recovered turn never reached the model (turn/start err=%v): %v", startErr, recoveredErr)
+	}
+	recoveredNewestUser := newestUserText(recovered)
+	t.Logf("model request 1 newest user message carries dead=%v new=%v",
+		strings.Contains(recoveredNewestUser, deadPrompt), strings.Contains(recoveredNewestUser, newPrompt))
+	if !strings.Contains(recoveredNewestUser, deadPrompt) || strings.Contains(recoveredNewestUser, newPrompt) {
+		t.Fatalf("the resumed session ran the new prompt BEFORE the recovered one; newest user message=%q turn/start err=%v messages:\n%s",
+			recoveredNewestUser, startErr, strings.Join(recovered.Texts(), "\n"))
+	}
+	recovered.RespondToolCall("communicate", communicateArgs("recovered turn done"))
+
+	// Only then does the prompt the user sent run. There is deliberately no wait
+	// for the thread to fall idle here: the follow-up it was admitted behind is
+	// already the next active turn and is sitting at its own model request, so
+	// waiting for an idle thread would wait for a request this test is the one
+	// that must answer. Its newest user message must be the new prompt, with no
+	// dead prompt trailing it. This wait gets a FRESH budget: sharing one
+	// deadline with the recovered turn's wait would let time spent there eat
+	// this one's and flake the test on a slow host.
+	nextWaitCtx, cancelNextWait := context.WithTimeout(ctx, 60*time.Second)
+	defer cancelNextWait()
+	next, nextErr := provider.Next(nextWaitCtx.Done())
+	if nextErr != nil {
+		t.Fatalf("the new prompt never reached the model after the recovered turn (turn/start err=%v): %v", startErr, nextErr)
+	}
+	nextNewestUser := newestUserText(next)
+	t.Logf("model request 2 newest user message carries dead=%v new=%v",
+		strings.Contains(nextNewestUser, deadPrompt), strings.Contains(nextNewestUser, newPrompt))
+	if !strings.Contains(nextNewestUser, newPrompt) || strings.Contains(nextNewestUser, deadPrompt) {
+		t.Fatalf("the model request after the recovered turn is not the new prompt; newest user message=%q turn/start err=%v messages:\n%s",
+			nextNewestUser, startErr, strings.Join(next.Texts(), "\n"))
+	}
+}
+
+// newestUserText returns the text of the last user-role message in a model
+// request -- the prompt the round is answering. Call.Contains searches the whole
+// conversation, so a prompt replayed from an earlier round satisfies it even
+// when the round under test ran a different prompt; the newest user message is
+// the one that names what this round actually ran.
+func newestUserText(call *fakellm.Call) string {
+	lines := call.Texts()
+	for _, line := range slices.Backward(lines) {
+		if text, ok := strings.CutPrefix(line, "user: "); ok {
+			return text
+		}
+	}
+	return ""
+}
+
+// TestE2E_RetireOverlappedByAnotherOwnershipAction pins the contract #4052
+// gives the hub: it holds none of a session's alias locks while a retire it
+// forwarded waits in the daemon (on a held session namer, #3921), so a
+// resume, force stop or deletion can overlap that retire. Each ends in a
+// consistent state, a stopped or re-resumed daemon and never one left
+// half-claimed: the session resumes afterwards, resident. It pins those end
+// states; that the overlapping action no longer waits on the retire is pinned
+// deterministically by TestDaemonRetireInFlightHoldsNoSessionLock.
+func TestE2E_RetireOverlappedByAnotherOwnershipAction(t *testing.T) {
+	e2ecap.RequireLoopbackBind(t)
+	e2ecap.RequireProcessInspect(t)
+	if testing.Short() {
+		t.Skip("live-stack e2e: builds binaries and runs a hub + daemon")
+	}
+	// The archive overlap is not here: its retire outcome turns on whether the
+	// retire's hub-side check (archivedRetireRefusal) or the archive's decision
+	// wins the session's alias lock, and two connections cannot order that.
+	// TestDaemonRetireCheckedBeforeAnOverlappingArchive pins it deterministically
+	// by gating the daemon's answer, so the retire is provably past its check.
+	var cases []concurrentCase
+	for _, overlap := range []string{"force stop", "delete", "resume"} {
+		cases = append(cases, concurrentCase{name: overlap, run: func(t *testing.T) {
+			provider, err := fakellm.New()
+			if err != nil {
+				t.Fatalf("start fake provider: %v", err)
+			}
+			t.Cleanup(func() {
+				provider.Close()
+			})
+			stack := startHubStack(t, provider)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			defer cancel()
+			client := stack.dialRPC(ctx, t)
+			releaseNamer := provider.HoldNamer()
+			defer releaseNamer()
+			ref := startSessionWithOpeningTurn(ctx, t, client, provider, stack)
+
+			identity := residentDaemonIdentity(ctx, t, client, ref)
+			// The client's request-id observer fires when the retire request is
+			// minted, before its frame is sent, so the retire is issued before
+			// the probe below.
+			issued := make(chan struct{})
+			retired := make(chan overlappedRetire, 1)
+			go func() {
+				retireCtx := appwire.WithRequestIDObserver(ctx, func(appwire.ID) { close(issued) })
+				resp, err := clientRequest[appwire.DaemonRetireResponse](retireCtx, client, appwire.MethodEvenerDaemonRetire, appwire.DaemonRetireParams{Identity: identity})
+				retired <- overlappedRetire{resp, err}
+			}()
+			awaitRetireInProgress(ctx, t, client, ref, issued, retired)
+			// The overlapping action comes from its own connection, as a
+			// second client's would, so this pins an overlap between two
+			// connections rather than a queue on one.
+			other := stack.dialRPC(ctx, t)
+			// Well inside the namer's 15s hold, so an action that waited
+			// behind the retire fails rather than racing its answer.
+			actionCtx, cancelAction := context.WithTimeout(ctx, 8*time.Second)
+			defer cancelAction()
+
+			switch overlap {
+			case "force stop":
+				_, err = clientRequest[appwire.EmptyResponse](actionCtx, other, appwire.MethodEvenerThreadForceStop, appwire.ThreadForceStopParams{Ref: ref})
+			case "delete":
+				var deleted appwire.SessionDeleteResponse
+				deleted, err = clientRequest[appwire.SessionDeleteResponse](actionCtx, other, appwire.MethodEvenerSessionDelete, appwire.SessionDeleteParams{Ref: ref})
+				if err == nil && len(deleted.Deleted) != 0 {
+					t.Fatalf("delete during the retire deleted %v, want the live session skipped", deleted.Deleted)
+				}
+			case "resume":
+				_, err = clientRequest[appwire.ThreadResumeResponse](actionCtx, other, appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: ref})
+			}
+			if err != nil {
+				t.Fatalf("%s during the retire: %v", overlap, err)
+			}
+			if overlap == "force stop" {
+				releaseNamer()
+				// The stop cancels the forwarded retire before ending the daemon.
+				if got := <-retired; got.err == nil {
+					t.Fatalf("retire overlapped by a force stop = accepted=%t, want its forward cancelled", got.resp.Accepted)
+				}
+			} else {
+				assertRetireStillPending(t, retired)
+				releaseNamer()
+				if got := <-retired; got.err != nil || !got.resp.Accepted {
+					t.Fatalf("retire overlapped by a %s = accepted=%t %v, want accepted once the namer settled", overlap, got.resp.Accepted, got.err)
+				}
+			}
+			if err := awaitDaemonGone(ctx, client, ref); err != nil {
+				t.Fatalf("the daemon is still resident after the %s and the retire: %v", overlap, err)
+			}
+			// Nothing was left half-claimed: the session resumes, resident. A
+			// force-stopped session takes its explicit Resume on a fresh
+			// connection, as that contract requires.
+			resumer := client
+			if overlap == "force stop" {
+				resumer = stack.dialRPC(ctx, t)
+			}
+			if _, err := clientRequest[appwire.ThreadResumeResponse](ctx, resumer, appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: ref}); err != nil {
+				t.Fatalf("resume after the %s and the retire: %v", overlap, err)
+			}
+			list, err := clientRequest[appwire.DaemonListResponse](ctx, client, appwire.MethodEvenerDaemonList, appwire.DaemonListParams{})
+			if err != nil {
+				t.Fatalf("evener/daemon/list: %v", err)
+			}
+			for _, row := range list.Daemons {
+				if row.Identity.Ref != ref {
+					continue
+				}
+				if row.Lifecycle != nil && row.Lifecycle.Phase != "resident" {
+					t.Fatalf("the re-resumed daemon is in phase %q, want resident", row.Lifecycle.Phase)
+				}
+				// The archive overlapping the retire persisted its decision.
+				if row.Archived != (overlap == "archive") {
+					t.Fatalf("the re-resumed daemon's row archived=%t after the %s", row.Archived, overlap)
+				}
+			}
+			if _, found := residentIdentityForRef(list, ref); !found {
+				t.Fatalf("no resident daemon for %s after the resume: %+v", ref, list.Daemons)
+			}
+		}})
+	}
+	runCasesConcurrently(t, cases)
+}
+
+type overlappedRetire struct {
+	resp appwire.DaemonRetireResponse
+	err  error
+}
+
+// assertRetireStillPending requires the retire to be unanswered after the
+// overlapping action returned: the daemon holds it while the session namer is
+// held, and it was already in progress (awaitRetireInProgress).
+func assertRetireStillPending(t *testing.T, retired <-chan overlappedRetire) {
+	t.Helper()
+	select {
+	case got := <-retired:
+		t.Fatalf("the retire answered (accepted=%t, %v) before the overlapping action returned, so the action waited on it", got.resp.Accepted, got.err)
+	default:
+	}
+}
+
+// awaitRetireInProgress returns once the retire issued on client is being
+// served and a later thread/read on that same connection is answered while the
+// retire is still unanswered. The retire now runs off the connection's serial
+// worker (#4080), so it no longer parks the connection: the old probe — a
+// thread/read that times out behind it — relied on the stall #4080 removes.
+// issued is closed by the client's request-id observer when the retire request
+// is minted, before its frame is sent, so the retire was issued before the
+// read; the read's own answer is what this checks, never the write order. That
+// the retire also reached the daemon is pinned deterministically, not here:
+// TestDaemonRetireInFlightHoldsNoSessionLock and
+// TestDaemonRetireDoesNotHoldALaterRequestOnItsConnection gate the daemon's own
+// answer and read the state while it is held. The namer stays held here, so
+// the retire cannot be accepted before this test releases it. It fails if the
+// retire answers first.
+func awaitRetireInProgress(ctx context.Context, t *testing.T, client *appwire.Client, ref string, issued <-chan struct{}, retired <-chan overlappedRetire) {
+	t.Helper()
+	select {
+	case <-issued:
+	case got := <-retired:
+		t.Fatalf("the retire answered (accepted=%t, %v) before it was issued", got.resp.Accepted, got.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the retire was never issued on the connection")
+	}
+	// A read on the retire's connection must be answered while the retire
+	// waits; only a request parked behind the retire times out.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		probe, cancel := context.WithTimeout(ctx, time.Second)
+		_, err := clientRequest[appwire.ThreadReadResponse](probe, client, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref})
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			break // answered, by the daemon or by a refusal
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a thread/read on the retire's connection was never served while the retire waited (#4080)")
+		}
+	}
+	select {
+	case got := <-retired:
+		t.Fatalf("the retire answered (accepted=%t, %v) before anything could overlap it", got.resp.Accepted, got.err)
+	default:
+	}
+}
+
+// subscribeThreadNotifications drains the client's notification stream into a
+// model-changed channel and a recovery-resync signal. There is one pump per
+// client on purpose: notifications arrive on a single channel, so a second
+// pump would take a random subset of the stream.
+func subscribeThreadNotifications(client *appwire.Client) (<-chan appwire.ThreadModelChangedParams, <-chan struct{}) {
+	modelChanged := make(chan appwire.ThreadModelChangedParams, 8)
+	resynced := make(chan struct{}, 4)
+	go func() {
+		for notification := range client.Notifications() {
+			switch notification.Method {
+			case appwire.NotifyThreadModelChanged:
+				var params appwire.ThreadModelChangedParams
+				if json.Unmarshal(notification.Params, &params) != nil {
+					continue
+				}
+				modelChanged <- params
+			case appwire.NotifyEvenerThreadResync:
+				select {
+				case resynced <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	return modelChanged, resynced
+}
+
+// awaitModelChanged returns the first model-changed frame carrying wantModel,
+// skipping frames for other models, since a test may switch more than once.
+func awaitModelChanged(ctx context.Context, t *testing.T, ch <-chan appwire.ThreadModelChangedParams, wantModel string) appwire.ThreadModelChangedParams {
+	t.Helper()
+	for {
+		select {
+		case params := <-ch:
+			if params.Model == wantModel {
+				return params
+			}
+		case <-time.After(45 * time.Second):
+			t.Fatalf("no thread/model/changed with model %q reached the hub subscriber", wantModel)
+		case <-ctx.Done():
+			t.Fatalf("waiting for thread/model/changed with model %q: %v", wantModel, ctx.Err())
+		}
+	}
+}
+
+// TestE2E_ModelSwitchOnColdSessionReachesTheResumedSubscriber pins the
+// at-rest pick for the shape the live-stack tests cannot reach from a live
+// daemon: a session whose daemon has exited. The hub folds the pick into the
+// resume it launches behind thread/model/set (app_model.go's
+// setThreadModelWithResume), so the session comes up already on the picked
+// model — an unlisted pick refuses the whole set before any child starts and
+// the session stays down — and the pane that subscribed while the session was
+// cold must learn the switch the same way - through the re-established relay -
+// so the label converges without a re-read. A frame lost across the resume cut
+// reads to the user as the switch silently flipping back to the old model.
+func TestE2E_ModelSwitchOnColdSessionReachesTheResumedSubscriber(t *testing.T) {
+	stack, provider := startE2EHubStack(t)
+	provider.AdvertiseModels(fakellm.ModelID, fakellm.SwitchTargetID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	client := stack.dialRPC(ctx, t)
+
+	const openingPrompt = "EVENER-E2E-COLD-SWITCH-OPENING"
+
+	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
+		Harness:         "evener",
+		CWD:             stack.workDir,
+		Input:           []appwire.InputItem{{Type: "text", Text: openingPrompt}},
+		Model:           stack.model,
+		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
+	})
+	if err != nil {
+		t.Fatalf("thread/start: %v", err)
+	}
+	ref := started.Thread.Evener.Ref
+	if ref == "" {
+		t.Fatalf("thread/start returned no evener ref: %+v", started.Thread)
+	}
+	t.Cleanup(func() {
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancelShutdown()
+		_, _ = clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref})
+	})
+
+	// One real turn, so the session has a settled turn and its meta on disk.
+	round1, err := provider.Next(ctx.Done())
+	if err != nil {
+		t.Fatalf("waiting for the opening model request: %v", err)
+	}
+	if !round1.Contains(openingPrompt) {
+		t.Fatalf("the opening prompt never reached the model")
+	}
+	round1.RespondToolCall("communicate", communicateArgs("opening turn done"))
+	awaitThread(ctx, t, client, ref, "the opening turn to finish", func(thread appwire.Thread) bool {
+		return thread.Status.Type != "active"
+	})
+
+	// Retire the daemon and wait until the roster no longer lists it: the
+	// session below is picked in the cold, exited state, exactly the shape
+	// the dashboard shows after a daemon exits.
+	retireDaemonUntilAccepted(ctx, t, client, ref)
+	if err := awaitDaemonGone(ctx, client, ref); err != nil {
+		t.Fatal("the retired daemon never left the roster")
+	}
+
+	// The pane subscribes while the session is cold, the way the session pane
+	// is open on an exited session.
+	// An invalid model refuses the whole set before any child starts: the
+	// session stays down instead of coming up on its old model.
+	if _, err := clientRequest[appwire.EmptyResponse](ctx, client, appwire.MethodThreadModelSet, appwire.ThreadModelSetParams{
+		Ref:           ref,
+		ModelProvider: "fake",
+		Model:         "no-such-model",
+	}); err == nil {
+		t.Fatal("model/set with an unlisted model on the cold session succeeded, want the whole set refused")
+	}
+	coldRead, err := clientRequest[appwire.ThreadReadResponse](ctx, client, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref})
+	if err != nil {
+		t.Fatalf("thread/read after the refused pick: %v", err)
+	}
+	if coldRead.Thread.Status.Type != appwire.ThreadStatusNotLoaded {
+		t.Fatalf("after the refused pick the session is %q, want it still down", coldRead.Thread.Status.Type)
+	}
+
+	if _, err := clientRequest[appwire.ThreadReadResponse](ctx, client, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
+		t.Fatalf("thread/read subscribe on the cold session: %v", err)
+	}
+	modelChanged, resynced := subscribeThreadNotifications(client)
+
+	if _, err := clientRequest[appwire.EmptyResponse](ctx, client, appwire.MethodThreadModelSet, appwire.ThreadModelSetParams{
+		Ref:           ref,
+		ModelProvider: "fake",
+		Model:         fakellm.SwitchTargetID,
+	}); err != nil {
+		t.Fatalf("thread/model/set on the cold session: %v", err)
+	}
+
+	// A pick on a cold session resumes the daemon behind the set, and the
+	// switch's frame can be emitted before the hub's relay has re-attached to
+	// the resumed daemon. The subscriber must still converge: either the
+	// frame itself arrives, or the relay's recovery resync does, which is the
+	// signal a pane re-reads on. Either way the thread's authoritative state
+	// must show the switch.
+	select {
+	case params := <-modelChanged:
+		if params.Model != fakellm.SwitchTargetID || params.ModelProvider != "fake" {
+			t.Fatalf("thread/model/changed = provider %q model %q, want fake/%s", params.ModelProvider, params.Model, fakellm.SwitchTargetID)
+		}
+	case <-resynced:
+	case <-time.After(45 * time.Second):
+		t.Fatal("neither thread/model/changed nor a recovery resync reached the subscriber that attached while the session was cold")
+	case <-ctx.Done():
+		t.Fatalf("waiting for the cold-session switch to reach the subscriber: %v", ctx.Err())
+	}
+
+	read, err := clientRequest[appwire.ThreadReadResponse](ctx, client, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref})
+	if err != nil {
+		t.Fatalf("thread/read after the cold-session switch: %v", err)
+	}
+	if read.Thread.ModelProvider != fakellm.SwitchTargetID {
+		t.Fatalf("thread/read ModelProvider after the cold-session switch = %q, want %q", read.Thread.ModelProvider, fakellm.SwitchTargetID)
+	}
+	if !read.Thread.Evener.SupportsReasoning {
+		t.Fatal("thread/read after the cold-session switch lost the picked model's reasoning profile: SupportsReasoning=false, want the footer's effort-control verdict")
+	}
+}
+
+// TestE2E_ModelSwitchQueuesMidTurnAndPushesAtRest drives the composer's model
+// contract against the real hub and the real daemon it spawns: a model picked
+// while a turn is running is accepted and applied at the turn boundary (so the
+// message the user was typing runs on the new model, and the running turn
+// finishes on the one it started with), and a pick made at rest pushes
+// thread/model/changed to the subscribed web client and shows in thread/read.
+//
+// The old behavior this replaces refused the mid-turn pick with Conflict
+// "session is processing" — the exact error a composer user saw — leaving no
+// way to choose the next turn's model while the current one ran.
+func TestE2E_ModelSwitchQueuesMidTurnAndPushesAtRest(t *testing.T) {
+	stack, provider := startE2EHubStack(t)
+	provider.AdvertiseModels(fakellm.ModelID, fakellm.SwitchTargetID)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	client := stack.dialRPC(ctx, t)
+
+	const (
+		openingPrompt = "EVENER-E2E-MODEL-SWITCH-OPENING"
+		queuedText    = "EVENER-E2E-MODEL-SWITCH-QUEUED"
+	)
+
+	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
+		Harness:         "evener",
+		CWD:             stack.workDir,
+		Input:           []appwire.InputItem{{Type: "text", Text: openingPrompt}},
+		Model:           stack.model,
+		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
+	})
+	if err != nil {
+		t.Fatalf("thread/start: %v", err)
+	}
+	ref := started.Thread.Evener.Ref
+	if ref == "" {
+		t.Fatalf("thread/start returned no evener ref: %+v", started.Thread)
+	}
+	t.Cleanup(func() {
+		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancelShutdown()
+		if _, err := clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
+			t.Errorf("thread/shutdown left the daemon running: %v", err)
+		}
+	})
+
+	if _, err := clientRequest[appwire.ThreadReadResponse](ctx, client, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref, Subscribe: true}); err != nil {
+		t.Fatalf("thread/read subscribe: %v", err)
+	}
+	modelChanged, _ := subscribeThreadNotifications(client)
+
+	// Round 1 held open: the turn is genuinely in flight while the pick fires.
+	round1, err := provider.Next(ctx.Done())
+	if err != nil {
+		t.Fatalf("waiting for the session's first model request: %v", err)
+	}
+
+	// The mid-turn pick. This used to answer Conflict "session is processing"
+	// through the hub; it must now be accepted and queued for the boundary.
+	if _, err := clientRequest[appwire.EmptyResponse](ctx, client, appwire.MethodThreadModelSet, appwire.ThreadModelSetParams{
+		Ref:           ref,
+		ModelProvider: "fake",
+		Model:         fakellm.SwitchTargetID,
+	}); err != nil {
+		t.Fatalf("mid-turn thread/model/set: %v", err)
+	}
+
+	// The composer's send-while-busy: the typed message queues behind the turn.
+	queueReceipt, err := clientRequest[appwire.TurnQueueResponse](ctx, client, appwire.MethodTurnQueue, appwire.TurnQueueParams{
+		Ref:                ref,
+		ClientMutationID:   newMutationID(t),
+		ExpectedInstanceID: localInstanceIDForTestRef(ref),
+		Input:              []appwire.InputItem{{Type: "text", Text: queuedText}},
+	})
+	if err != nil {
+		t.Fatalf("turn/queue behind the in-flight turn: %v", err)
+	}
+	if queueReceipt.Receipt.Disposition != appwire.MutationDispositionApplied {
+		t.Fatalf("turn/queue disposition = %q, want %q", queueReceipt.Receipt.Disposition, appwire.MutationDispositionApplied)
+	}
+
+	// End the first turn. It finishes on the model it started with.
+	if got, _ := round1.Body["model"].(string); got != fakellm.ModelID {
+		t.Fatalf("first turn ran on model %q, want the launch model %q", got, fakellm.ModelID)
+	}
+	round1.RespondToolCall("communicate", communicateArgs("first turn done"))
+
+	// The queued message's turn opens with the SWITCHED model in its first
+	// request: the boundary applied the pick before this turn began.
+	round2, err := provider.Next(ctx.Done())
+	if err != nil {
+		t.Fatalf("waiting for the queued message's model request: %v", err)
+	}
+	if got, _ := round2.Body["model"].(string); got != fakellm.SwitchTargetID {
+		t.Fatalf("queued turn ran on model %q, want the queued switch %q", got, fakellm.SwitchTargetID)
+	}
+	if !round2.Contains(queuedText) {
+		t.Fatalf("the queued message never reached the session: no turn carried %q", queuedText)
+	}
+
+	// The boundary-applied switch reaches the subscribed web client through
+	// the hub, so every surface's label converges without a re-read.
+	params := awaitModelChanged(ctx, t, modelChanged, fakellm.SwitchTargetID)
+	if params.ModelProvider != "fake" {
+		t.Fatalf("thread/model/changed ModelProvider = %q, want %q", params.ModelProvider, "fake")
+	}
+
+	round2.RespondToolCall("communicate", communicateArgs("second turn done"))
+
+	// AT REST: a further pick applies immediately and pushes the same way.
+	if _, err := clientRequest[appwire.EmptyResponse](ctx, client, appwire.MethodThreadModelSet, appwire.ThreadModelSetParams{
+		Ref:           ref,
+		ModelProvider: "fake",
+		Model:         fakellm.ModelID,
+	}); err != nil {
+		t.Fatalf("at-rest thread/model/set: %v", err)
+	}
+	if params := awaitModelChanged(ctx, t, modelChanged, fakellm.ModelID); params.ModelProvider != "fake" {
+		t.Fatalf("at-rest thread/model/changed ModelProvider = %q, want %q", params.ModelProvider, "fake")
+	}
+	read, err := clientRequest[appwire.ThreadReadResponse](ctx, client, appwire.MethodThreadRead, appwire.ThreadReadParams{Ref: ref})
+	if err != nil {
+		t.Fatalf("thread/read after the at-rest switch: %v", err)
+	}
+	if read.Thread.ModelProvider != fakellm.ModelID {
+		t.Fatalf("thread/read ModelProvider after the at-rest switch = %q, want %q", read.Thread.ModelProvider, fakellm.ModelID)
+	}
+}
+
+// TestE2E_HubRefreshesTheCatalogUnlessOffline covers the one thing the rest of
+// the suite turns off: a hub as users run it asks for the model catalog, and
+// comes up although the request is refused.
+func TestE2E_HubRefreshesTheCatalogUnlessOffline(t *testing.T) {
+	e2ecap.RequireLoopbackBind(t)
+	e2ecap.RequireProcessInspect(t)
+	if testing.Short() {
+		t.Skip("live-stack e2e: builds binaries and runs a hub")
+	}
+	upstream, err := url.Parse(registry.UpstreamURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := startOutsideProxy(t)
+	bin := filepath.Join(liveStackBinaries(t, repoRootForTestMain()), "evener")
+	// Users leave the variable unset, which must not mean offline.
+	online := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, envvars.EVENEROffline.Name+"=")
+	})
+	startHubStackWithOptions(t, "", "", bin, hubStackOptions{
+		ChildEnv: append(online, "HOME="+t.TempDir()),
+		Outside:  outside,
+	})
+	testwait.Until(t, "the hub to ask for the model catalog", func() bool {
+		return slices.Contains(outside.asked(), upstream.Host+":443")
+	})
+}
+
+// TestE2E_StartingASessionThatHasDaemonStartupContext is the whole path a user
+// takes when they start a session, against a daemon that injects context of its
+// own before the user has said anything.
+//
+// A SessionStart hook is the deterministic way to produce that state: its stdout
+// becomes model context, which the session queues as daemon-authored steering
+// during startup. Sessions in the rest of this suite run in bare temp dirs with
+// no hooks, so their steering queue is empty at boot and none of them can see
+// this.
+//
+// What must hold: nothing runs a turn to carry that context. thread/start
+// issues turn/start for the opening prompt right after the spawn
+// (app_threadlifecycle.go), so a turn started for the daemon's own context can
+// hold the session's turn identity and keep that prompt waiting. The context still has to reach the model, riding the
+// user's first turn the way steering is meant to.
+func TestE2E_StartingASessionThatHasDaemonStartupContext(t *testing.T) {
+	stack, provider := startE2EHubStack(t)
+
+	const contextMarker = "EVENER-E2E-DAEMON-STARTUP-CONTEXT"
+	pluginDir := writeSessionStartContextPlugin(t, contextMarker)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	client := stack.dialRPC(ctx, t)
+
+	const openingPrompt = "EVENER-E2E-OPENING-PROMPT"
+	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
+		Harness:         "evener",
+		CWD:             stack.workDir,
+		Input:           []appwire.InputItem{{Type: "text", Text: openingPrompt}},
+		Model:           stack.model,
+		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off", PluginDirs: []string{pluginDir}},
+	})
+	if err != nil {
+		t.Fatalf("thread/start against a daemon with startup context: %v", err)
+	}
+	ref := started.Thread.Evener.Ref
+	if ref == "" {
+		t.Fatalf("thread/start returned no ref: %#v", started.Thread)
+	}
+	t.Cleanup(func() {
+		_, _ = clientRequest[appwire.EmptyResponse](context.Background(), client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref})
+	})
+	// The opening turn is the user's, and it is the FIRST turn: a turn started
+	// for the daemon's own context would have taken this id.
+	if started.Turn.ID == "" {
+		t.Fatal("thread/start returned no opening turn; the user's prompt did not get one")
+	}
+
+	// The user's prompt reaches the model, and the daemon's startup context
+	// rides along with it rather than having had a turn of its own.
+	call, err := provider.Next(ctx.Done())
+	if err != nil {
+		t.Fatalf("the opening prompt never reached the model: %v", err)
+	}
+	body, marshalErr := json.Marshal(call.Body)
+	if marshalErr != nil {
+		t.Fatalf("marshal the model request: %v", marshalErr)
+	}
+	request := string(body)
+	if !containsAll(request, openingPrompt, contextMarker) {
+		t.Fatalf("the first model request is missing the prompt or the startup context: %s", request)
+	}
+	call.RespondText("acknowledged")
+}
+
+// writeSessionStartContextPlugin installs a plugin whose SessionStart hook
+// prints marker on stdout. A context event's plain stdout becomes model
+// context, which the session queues as daemon-authored steering while it starts.
+func writeSessionStartContextPlugin(t *testing.T, marker string) string {
+	t.Helper()
+	dir := t.TempDir()
+	manifestDir := filepath.Join(dir, ".claude-plugin")
+	if err := os.MkdirAll(manifestDir, 0o755); err != nil {
+		t.Fatalf("create plugin manifest dir: %v", err)
+	}
+	manifest := map[string]any{
+		"name":        "e2e-startup-context",
+		"version":     "0.0.1",
+		"description": "emits model context at session start",
+		"hooks": map[string]any{
+			"SessionStart": []any{
+				map[string]any{
+					"matcher": "*",
+					"hooks": []any{
+						map[string]any{
+							"type":    "command",
+							"command": "printf '%s' " + marker,
+							"timeout": 10,
+						},
+					},
+				},
+			},
+		},
+	}
+	data, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal plugin manifest: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(manifestDir, "plugin.json"), data, 0o644); err != nil {
+		t.Fatalf("write plugin manifest: %v", err)
+	}
+	return dir
+}
+
+func containsAll(haystack string, needles ...string) bool {
+	for _, needle := range needles {
+		if !strings.Contains(haystack, needle) {
+			return false
+		}
+	}
+	return true
 }

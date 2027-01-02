@@ -92,15 +92,22 @@ function findMatchBeforeBoundary(
   return null;
 }
 
-interface UsePaletteOlderSearchArgs {
+interface PaletteOlderSearchQuery {
   paletteOpen: boolean;
   mode: ReturnType<typeof computeMode>;
   trimmedQuery: string;
+  onError: (message: string) => void;
+}
+
+interface PaletteOlderSearchMatches {
   activeThread: ThreadModel | undefined;
   displayConfig: Parameters<typeof findableItemIds>[1];
   mermaidVersion: number;
   inSessionMatches: readonly InSessionMatch[];
   inSessionItemIds: ReadonlySet<string>;
+}
+
+interface PaletteOlderSearchPaging {
   olderPageKey: string | null | undefined;
   olderLoading: boolean;
   olderPermanent: boolean;
@@ -108,27 +115,18 @@ interface UsePaletteOlderSearchArgs {
   retryError: string | null;
   findOlder: (() => void) | undefined;
   cancelFindOlder: (() => void) | undefined;
-  onError: (message: string) => void;
 }
 
-export function usePaletteOlderSearch({
-  paletteOpen,
-  mode,
-  trimmedQuery,
-  activeThread,
-  displayConfig,
-  mermaidVersion,
-  inSessionMatches,
-  inSessionItemIds,
-  olderPageKey,
-  olderLoading,
-  olderPermanent,
-  readerActive,
-  retryError,
-  findOlder,
-  cancelFindOlder,
-  onError,
-}: UsePaletteOlderSearchArgs) {
+interface UsePaletteOlderSearchArgs {
+  query: PaletteOlderSearchQuery;
+  matches: PaletteOlderSearchMatches;
+  paging: PaletteOlderSearchPaging;
+}
+
+export function usePaletteOlderSearch({ query, matches, paging }: UsePaletteOlderSearchArgs) {
+  const { paletteOpen, mode, trimmedQuery, onError } = query;
+  const { activeThread, displayConfig, mermaidVersion, inSessionMatches, inSessionItemIds } = matches;
+  const { olderPageKey, olderLoading, olderPermanent, readerActive, retryError, findOlder, cancelFindOlder } = paging;
   const [olderSearch, setOlderSearch] = useState<OlderSearchBoundary | null>(null);
   const [rawOlderMatch, setRawOlderMatch] = useState<{ query: string; itemId: string } | null>(null);
   const historyEnded = olderPageKey === null;

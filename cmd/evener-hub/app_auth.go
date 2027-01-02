@@ -209,46 +209,36 @@ type deviceFlow struct {
 	StartedAt           time.Time
 }
 
+// AuthOptions configures a hubAuthController constructed with
+// newHubAuthControllerWithOptions.
+type AuthOptions struct {
+	Store               *credentials.Store
+	Registry            *hubcore.ProviderRegistry
+	ProvidersConfigPath string
+	NoUserLayer         bool
+	LaunchEnv           map[string]string
+}
+
+func (c *hubAuthController) setCopilotRecordAdopted(fn func(instance string, record githubcopilot.AuthRecord)) {
+	if c == nil {
+		return
+	}
+	c.copilotRecordAdopted = fn
+}
+
+func (c *hubAuthController) setCredentialRejectionChanged(fn func(name string)) {
+	if c == nil {
+		return
+	}
+	c.credentialRejectionChanged = fn
+}
+
 func newHubAuthController(launchEnv ...map[string]string) *hubAuthController {
-	cfg := authopenai.DefaultConfig()
-	client := &http.Client{Timeout: cfg.HTTPTimeout}
-	authEnv := effectiveHubAuthEnv(nil)
+	var env map[string]string
 	if len(launchEnv) > 0 {
-		authEnv = effectiveHubAuthEnv(launchEnv[0])
+		env = launchEnv[0]
 	}
-	stateDir, stateErr := openAIStateDirFromEnv(authEnv)
-	var store *credentials.Store
-	storeErr := stateErr
-	if stateErr == nil {
-		store, storeErr = hubCredentialStore(stateDir, nil)
-	}
-	c := &hubAuthController{
-		stateDir:             stateDir,
-		creds:                store,
-		credsErr:             storeErr,
-		cfg:                  cfg,
-		client:               client,
-		now:                  time.Now,
-		generateState:        authopenai.GenerateState,
-		generatePKCE:         authopenai.GeneratePKCE,
-		exchangeCode:         authopenai.ExchangeCode,
-		requestDeviceCode:    authopenai.RequestDeviceCode,
-		pollDeviceOnce:       authopenai.PollDeviceAuthOnce,
-		exchangeDevice:       authopenai.ExchangeDeviceCode,
-		loadAuth:             authopenai.LoadAuth,
-		saveAuth:             authopenai.SaveAuth,
-		deleteAuth:           authopenai.DeleteAuth,
-		copilotCfg:           githubcopilot.DefaultConfig(),
-		copilotService:       githubcopilot.NewService(githubcopilot.DefaultConfig(), client),
-		lockAuthStore:        authopenai.LockAuthStore,
-		flows:                map[string]hubAuthFlow{},
-		deviceFlows:          map[string]deviceFlow{},
-		credentialTestLoader: loadCredentialTestClient,
-		credentialTests:      map[string]*credentialTestCall{},
-	}
-	c.refuseAuthRecordsWithoutStateDir(stateErr)
-	c.wireCredentialStore()
-	return c
+	return newHubAuthControllerWithOptions("", AuthOptions{LaunchEnv: env})
 }
 
 // hubAuthCredentialsPath is where a hub resolves the credentials store it has
@@ -366,23 +356,33 @@ func (c *hubAuthController) credentialStore() (*credentials.Store, error) {
 // hubAuthStateRoot). An empty stateRoot resolves the directory from the process environment
 // (XDG_STATE_HOME / HOME), matching the default constructor but without launch-env overrides.
 func newHubAuthControllerWithStore(stateRoot string, store *credentials.Store) *hubAuthController {
+	return newHubAuthControllerWithOptions(stateRoot, AuthOptions{Store: store})
+}
+
+// newHubAuthControllerWithOptions creates a hubAuthController using explicit
+// options. An empty stateRoot resolves the OAuth state directory from
+// effectiveHubAuthEnv(opts.LaunchEnv).
+func newHubAuthControllerWithOptions(stateRoot string, opts AuthOptions) *hubAuthController {
 	cfg := authopenai.DefaultConfig()
 	client := &http.Client{Timeout: cfg.HTTPTimeout}
 	stateDir := strings.TrimSpace(stateRoot)
 	var stateErr error
 	if stateDir == "" {
-		stateDir, stateErr = openAIStateDirFromEnv(effectiveHubAuthEnv(nil))
+		stateDir, stateErr = openAIStateDirFromEnv(effectiveHubAuthEnv(opts.LaunchEnv))
 	}
 	// A nil store should never happen in production (main.go always supplies
 	// one). Fall back to the on-disk default store — the same path
 	// newHubAuthController uses — rather than a path-less store whose writes
-	// all refuse. hubCredentialStore is that one
-	// resolution, and app_rpc.go reads its result off this controller
-	// (credentialStore) so every credential surface gets the same store.
-	// Its error is kept rather than dropped: a store that cannot be loaded
-	// leaves creds nil, and the guards below answer from that instead of
-	// dereferencing nil.
-	store, storeErr := hubCredentialStore(stateRoot, store)
+	// all refuse. hubCredentialStore is that one resolution, and app_rpc.go
+	// reads its result off this controller (credentialStore) so every
+	// credential surface gets the same store. Its error is kept rather than
+	// dropped: a store that cannot be loaded leaves creds nil, and the guards
+	// below answer from that instead of dereferencing nil.
+	var store *credentials.Store
+	storeErr := stateErr
+	if opts.Store != nil || stateErr == nil {
+		store, storeErr = hubCredentialStore(stateRoot, opts.Store)
+	}
 	c := &hubAuthController{
 		stateDir:             stateDir,
 		creds:                store,
@@ -402,6 +402,9 @@ func newHubAuthControllerWithStore(stateRoot string, store *credentials.Store) *
 		copilotCfg:           githubcopilot.DefaultConfig(),
 		copilotService:       githubcopilot.NewService(githubcopilot.DefaultConfig(), client),
 		lockAuthStore:        authopenai.LockAuthStore,
+		reg:                  opts.Registry,
+		providersConfigPath:  opts.ProvidersConfigPath,
+		noUserLayer:          opts.NoUserLayer,
 		flows:                map[string]hubAuthFlow{},
 		deviceFlows:          map[string]deviceFlow{},
 		credentialTestLoader: loadCredentialTestClient,
@@ -409,7 +412,7 @@ func newHubAuthControllerWithStore(stateRoot string, store *credentials.Store) *
 	}
 	c.refuseAuthRecordsWithoutStateDir(stateErr)
 	c.wireCredentialStore()
-	if hubAuthControllerSetup != nil {
+	if opts.LaunchEnv == nil && hubAuthControllerSetup != nil {
 		hubAuthControllerSetup(c)
 	}
 	return c
@@ -563,7 +566,7 @@ func (c *hubAuthController) LoginComplete(ctx context.Context, params appwire.Au
 	flow, ok := c.flows[flowID]
 	c.mu.Unlock()
 	if !ok {
-		return appwire.AuthLoginCompleteResponse{}, invalidParamsFor(errLoginFlowNotFound)
+		return appwire.AuthLoginCompleteResponse{}, hubcore.InvalidParamsFor(errLoginFlowNotFound)
 	}
 	if flow.Provider != provider {
 		return appwire.AuthLoginCompleteResponse{}, appwire.InvalidParams("auth login provider does not match flow")
@@ -575,7 +578,7 @@ func (c *hubAuthController) LoginComplete(ctx context.Context, params appwire.Au
 		c.mu.Lock()
 		delete(c.flows, flowID)
 		c.mu.Unlock()
-		return appwire.AuthLoginCompleteResponse{}, wireRefusal(appwire.Conflict, errLoginFlowExpired)
+		return appwire.AuthLoginCompleteResponse{}, hubcore.WireRefusal(appwire.Conflict, errLoginFlowExpired)
 	}
 
 	code, returnedState, err := authopenai.ParseRedirectURL(params.RedirectURL)
@@ -825,7 +828,7 @@ func (c *hubAuthController) statusAfterWrite(name string, applied bool, read fun
 		// a change other clients need to hear about; a write that never landed
 		// reports its failure unchanged.
 		if applied {
-			err = writeApplied(err)
+			err = hubcore.WriteApplied(err)
 		}
 		return appwire.AuthStatusResponse{Provider: name}, err
 	}
@@ -975,7 +978,7 @@ func (c *hubAuthController) oauthImplicitProviders(r *registry.Registry) []oauth
 // message about expressions.
 func storedCommandExpressionError(value string) error {
 	if scan, _ := valueexpr.Scan(value); len(scan.Commands) > 0 {
-		return invalidParamsFor(errStoredCommandExpression)
+		return hubcore.InvalidParamsFor(errStoredCommandExpression)
 	}
 	return nil
 }
@@ -1016,16 +1019,16 @@ func (c *hubAuthController) ApiKeySet(params appwire.AuthApiKeySetParams) (resp 
 		// authenticates with its OAuth record (spec §5.1), so storing it and
 		// reporting success would describe a credential the launch cannot use.
 		if c.instanceIsCodex(name) {
-			return invalidParamsFor(fmt.Errorf("%s %w: run `evener openai login --instance %s`", name, errAPIKeyForOAuthInstance, name))
+			return hubcore.InvalidParamsFor(fmt.Errorf("%s %w: run `evener openai login --instance %s`", name, errAPIKeyForOAuthInstance, name))
 		}
 		if c.instanceIsCopilot(name) {
-			return invalidParamsFor(fmt.Errorf("%s %w: sign in on the host with the GitHub Copilot device flow", name, errAPIKeyForOAuthInstance))
+			return hubcore.InvalidParamsFor(fmt.Errorf("%s %w: sign in on the host with the GitHub Copilot device flow", name, errAPIKeyForOAuthInstance))
 		}
 		// A bare key under a gcp-adc instance is one the authenticator would
 		// reject as JSON at first request; point at the flow that stores what
 		// this scheme actually reads.
 		if c.instanceUsesGCPADC(name) {
-			return invalidParamsFor(fmt.Errorf("%s %w: use evener/auth/credentialJson/set", name, errAPIKeyForGCPADCInstance))
+			return hubcore.InvalidParamsFor(fmt.Errorf("%s %w: use evener/auth/credentialJson/set", name, errAPIKeyForGCPADCInstance))
 		}
 		// An instance that authenticates nothing reads no key either: the
 		// transport sends no credential at all (llm/authenticators.go), so a
@@ -1033,7 +1036,7 @@ func (c *hubAuthController) ApiKeySet(params appwire.AuthApiKeySetParams) (resp 
 		// credential save, and left under a name a later edit can point at a
 		// scheme that does read it.
 		if auth, ok := c.instanceAuthScheme(name); ok && auth == registry.AuthNone {
-			return invalidParamsFor(fmt.Errorf("%s %w: it reads no API key, so a stored one would be a credential nothing sends", name, errAPIKeyForKeylessInstance))
+			return hubcore.InvalidParamsFor(fmt.Errorf("%s %w: it reads no API key, so a stored one would be a credential nothing sends", name, errAPIKeyForKeylessInstance))
 		}
 		// A name that is neither keeps the key where nothing reads it: the pane
 		// only offers this write for a row its listing had, so a name that no
@@ -1250,7 +1253,7 @@ func (c *hubAuthController) ApiKeyClear(params appwire.AuthApiKeyClearParams) (r
 }
 
 func effectiveHubAuthEnv(launchEnv map[string]string) map[string]string {
-	out := envToMap(os.Environ())
+	out := hubcore.EnvToMap(os.Environ())
 	maps.Copy(out, launchEnv)
 	return out
 }
@@ -2008,7 +2011,7 @@ func (c *hubAuthController) CredentialJsonSet(params appwire.AuthCredentialJsonS
 		return appwire.AuthStatusResponse{}, err
 	}
 	if err := tokenauth.ValidateCredentialJSON([]byte(value)); err != nil {
-		return appwire.AuthStatusResponse{}, invalidParamsFor(fmt.Errorf("not a Google credential JSON: %w", err))
+		return appwire.AuthStatusResponse{}, hubcore.InvalidParamsFor(fmt.Errorf("not a Google credential JSON: %w", err))
 	}
 	// The fingerprint key is resolved once, before the credential lock is taken:
 	// resolving it can repair the key file (an inter-process lock and a write),
@@ -2047,7 +2050,7 @@ func (c *hubAuthController) requiresGCPADC(name string) error {
 	if c.instanceUsesGCPADC(name) {
 		return nil
 	}
-	return invalidParamsFor(fmt.Errorf("%s %w; key-based instances use evener/auth/apiKey/set and Codex instances use evener/auth/login/start", name, errNotGCPADCInstance))
+	return hubcore.InvalidParamsFor(fmt.Errorf("%s %w; key-based instances use evener/auth/apiKey/set and Codex instances use evener/auth/login/start", name, errNotGCPADCInstance))
 }
 
 // errNotGCPADCInstance is requiresGCPADC's refusal.
@@ -2060,7 +2063,7 @@ func (c *hubAuthController) requiresCodex(name string) error {
 	if c.instanceIsCodex(name) {
 		return nil
 	}
-	return invalidParamsFor(fmt.Errorf("%w %q", errOAuthUnsupported, name))
+	return hubcore.InvalidParamsFor(fmt.Errorf("%w %q", errOAuthUnsupported, name))
 }
 
 // requiresCopilot returns an InvalidParams error when the named instance does
@@ -2069,7 +2072,7 @@ func (c *hubAuthController) requiresCopilot(name string) error {
 	if c.instanceIsCopilot(name) {
 		return nil
 	}
-	return invalidParamsFor(fmt.Errorf("%w %q", errOAuthUnsupported, name))
+	return hubcore.InvalidParamsFor(fmt.Errorf("%w %q", errOAuthUnsupported, name))
 }
 
 // requiresDeviceOAuth returns an InvalidParams error when the named instance
@@ -2079,7 +2082,7 @@ func (c *hubAuthController) requiresDeviceOAuth(name string) error {
 	if c.instanceIsCodex(name) || c.instanceIsCopilot(name) {
 		return nil
 	}
-	return invalidParamsFor(fmt.Errorf("%w %q", errOAuthUnsupported, name))
+	return hubcore.InvalidParamsFor(fmt.Errorf("%w %q", errOAuthUnsupported, name))
 }
 
 // errOAuthUnsupported is requiresCodex's refusal.
@@ -2098,7 +2101,7 @@ var (
 // endpointConflict is appwire.EndpointConflict with the formatted message,
 // keeping the reason it wraps in the error chain.
 func endpointConflict(format string, args ...any) error {
-	return wireRefusal(appwire.EndpointConflict, fmt.Errorf(format, args...))
+	return hubcore.WireRefusal(appwire.EndpointConflict, fmt.Errorf(format, args...))
 }
 
 // The sign-in flow refusals LoginComplete gives before it exchanges a code.

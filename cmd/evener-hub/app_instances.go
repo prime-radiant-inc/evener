@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/auth/githubcopilot"
 	authopenai "primeradiant.com/evener/auth/openai"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hostprovision"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -129,11 +130,74 @@ func (c *hubInstancesController) OnCommitted(fn func(instanceCommitted)) {
 }
 
 func (c *hubInstancesController) committed(originClientID string, err error) {
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		return
 	}
 	c.commitMu.Lock()
 	c.hook.FireOutside(true, c.commitMu.Unlock, instanceCommitted{OriginClientID: originClientID, Err: err})
+}
+
+// InstancesConfig configures a hubInstancesController constructed with
+// newHubInstancesController.
+type InstancesConfig struct {
+	Registry                      *hubcore.ProviderRegistry
+	ProvidersConfigPath           string
+	Auth                          *hubAuthController
+	ProviderAvailabilitySupported func(context.Context) (bool, error)
+}
+
+func newHubInstancesController(cfg InstancesConfig) *hubInstancesController {
+	return &hubInstancesController{
+		reg:                           cfg.Registry,
+		providersConfigPath:           cfg.ProvidersConfigPath,
+		auth:                          cfg.Auth,
+		providerAvailabilitySupported: cfg.ProviderAvailabilitySupported,
+	}
+}
+
+func (c *hubInstancesController) hasUserLayerPath() bool {
+	return c != nil && c.providersConfigPath != ""
+}
+
+// ApplyProvisionedProviders merges incoming into providers.toml under the
+// controller's mutation lock, writes atomically when any item changed, reloads
+// the registry, and lets the controller's commit hook announce applied writes.
+func (c *hubInstancesController) ApplyProvisionedProviders(incoming *registry.Layer, overwrite map[string]bool, overwriteDefault, overwriteGlobs bool) (outcomes []hostprovision.ProviderMergeOutcome, err error) {
+	release := c.lockMutation("", &err)
+	defer release()
+
+	if err := c.refuseWhenBroken(); err != nil {
+		return nil, err
+	}
+	if !c.userLayerEnabled() {
+		return nil, errors.New("providers.toml user layer is disabled")
+	}
+	remote, _, err := c.read()
+	if err != nil {
+		return nil, err
+	}
+	merged, outcomes, err := hostprovision.MergeProvidersLayer(remote, incoming,
+		overwrite, overwriteDefault, overwriteGlobs,
+		c.activeImplicitSourcesLocked(remote))
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(outcomes, hostprovision.ProviderMergeOutcome.Changed) {
+		validate := func(reg *registry.Registry) error {
+			for _, outcome := range outcomes {
+				if outcome.Kind == "provider" && outcome.Changed() {
+					if err := reg.ProviderError(outcome.Name); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		if err := c.writeAndReloadPreservingRaw(merged, validate); err != nil {
+			return nil, err
+		}
+	}
+	return outcomes, nil
 }
 
 // observeInstancesController, when set, receives the instances controller the
@@ -207,7 +271,7 @@ func (c *hubInstancesController) lockForWrite() {
 func (c *hubInstancesController) captureApplied(errp *error) {
 	wrote := c.applied.takeApplied()
 	if *errp != nil && wrote {
-		*errp = writeApplied(*errp)
+		*errp = hubcore.WriteApplied(*errp)
 	}
 }
 
@@ -1019,7 +1083,7 @@ func publishFreshEndpointFingerprintKey(path string) ([]byte, error) {
 func (c *hubInstancesController) writeLoadable(l *registry.Layer) error {
 	err := c.write(l)
 	if errors.Is(err, registry.ErrConfigUnloadable) {
-		return invalidParamsFor(err)
+		return hubcore.InvalidParamsFor(err)
 	}
 	return err
 }
@@ -1117,7 +1181,7 @@ func credentialHeaderFrom(field string) (map[string]string, error) {
 // controller.
 func (c *hubInstancesController) requireAuth() error {
 	if c.auth == nil {
-		return wireRefusal(appwire.InternalError, errNoCredentialController)
+		return hubcore.WireRefusal(appwire.InternalError, errNoCredentialController)
 	}
 	return nil
 }
@@ -1129,7 +1193,7 @@ var errInstanceNotFound = errors.New("not found")
 // instanceNotFound is the caller's refusal for a name the registry does not
 // have.
 func instanceNotFound(name string) error {
-	return invalidParamsFor(fmt.Errorf("instance %q %w", name, errInstanceNotFound))
+	return hubcore.InvalidParamsFor(fmt.Errorf("instance %q %w", name, errInstanceNotFound))
 }
 
 // errNoCredentialController is requireAuth's refusal.
@@ -1214,7 +1278,7 @@ func (c *hubInstancesController) Create(params appwire.InstanceCreateParams) (_ 
 		}
 	}
 	if err := validVarNames(params.Vars); err != nil {
-		return appwire.InstanceListResponse{}, invalidParamsFor(err)
+		return appwire.InstanceListResponse{}, hubcore.InvalidParamsFor(err)
 	}
 	// Resolved before the locks, as Edit resolves its own: resolving can repair
 	// the key file (an inter-process lock and a write), so doing it while c.mu
@@ -1273,7 +1337,7 @@ func (c *hubInstancesController) Create(params appwire.InstanceCreateParams) (_ 
 		// undone: nothing for other clients to hear about.
 		c.applied.resetApplied()
 		_ = c.reg.Reload() // best-effort: put the last-good registry view back
-		return appwire.InstanceListResponse{}, invalidParamsFor(fmt.Errorf("instance %q %w: %w", name, errInstanceUnloadable, err))
+		return appwire.InstanceListResponse{}, hubcore.InvalidParamsFor(fmt.Errorf("instance %q %w: %w", name, errInstanceUnloadable, err))
 	}
 	// Still under this create's write locks, so no concurrent edit can land
 	// between the write and this read. The row (and its immutable endpoint
@@ -1530,7 +1594,7 @@ func parseEditRequest(params appwire.InstanceEditParams) (editRequest, error) {
 		base:    strings.TrimSpace(params.Base),
 	}
 	if err := validVarSets(params.Vars); err != nil {
-		return req, invalidParamsFor(err)
+		return req, hubcore.InvalidParamsFor(err)
 	}
 	// Not parsed at all under the clear flag: the clear branch in
 	// applyEditFields wins, as it does for base URL, protocol, surface and
@@ -2277,7 +2341,7 @@ func (c *hubInstancesController) Remove(params appwire.InstanceRemoveParams) (er
 		return instanceNotFound(name)
 	}
 	if ok && environmentBacked(inst) {
-		return invalidParamsFor(newEnvironmentBackedError(name, inst))
+		return hubcore.InvalidParamsFor(newEnvironmentBackedError(name, inst))
 	}
 
 	// Read the authored layer before anything is deleted: this is a pure read,
@@ -2327,7 +2391,7 @@ func (c *hubInstancesController) Remove(params appwire.InstanceRemoveParams) (er
 		// InvalidParams, so the locked re-check answers the same way rather than
 		// letting a concurrent credential clear change the wire class of one
 		// refusal (see Remove's doc comment).
-		return invalidParamsFor(newEnvironmentBackedError(name, locked))
+		return hubcore.InvalidParamsFor(newEnvironmentBackedError(name, locked))
 	}
 
 	// The confirmation this removal carries names the row the client listed, so

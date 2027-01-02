@@ -483,15 +483,15 @@ func mcpOAuthRequestRefusal(err error) error {
 		message = "MCP OAuth request failed"
 	}
 	if authErr.Kind.NeedsUserAuth() {
-		return wireRefusal(appwire.Conflict, errors.New(message))
+		return hubcore.WireRefusal(appwire.Conflict, errors.New(message))
 	}
 	switch authErr.Kind {
 	case mcpauth.ErrKindEndpointMoved:
 		return endpointConflict("%s", message)
 	case mcpauth.ErrKindFlowExpired:
-		return wireRefusal(appwire.Conflict, errors.New(message))
+		return hubcore.WireRefusal(appwire.Conflict, errors.New(message))
 	case mcpauth.ErrKindConfiguration:
-		return invalidParamsFor(errors.New(message))
+		return hubcore.InvalidParamsFor(errors.New(message))
 	case mcpauth.ErrKindTransient:
 		return appwire.Unavailable(message)
 	default:

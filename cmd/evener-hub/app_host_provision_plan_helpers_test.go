@@ -169,7 +169,11 @@ func newProvisionPlanFixtureWithRemote(
 			t.Fatalf("seed cred %s: %v", k, err)
 		}
 	}
-	instances := &hubInstancesController{reg: auth.reg, providersConfigPath: tomlPath, auth: auth}
+	instances := newHubInstancesController(InstancesConfig{
+		Registry:            auth.reg,
+		ProvidersConfigPath: tomlPath,
+		Auth:                auth,
+	})
 
 	pluginRoot := filepath.Join(dir, "plugins")
 	if err := os.MkdirAll(pluginRoot, 0o700); err != nil {

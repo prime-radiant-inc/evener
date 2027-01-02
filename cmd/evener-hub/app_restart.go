@@ -17,6 +17,7 @@ import (
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/buildinfo"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/hubendpoint"
 )
 
@@ -102,13 +103,13 @@ const hubProbeOutputLimit = 4 << 10
 // launch path in place, after verifying it is a working Evener binary.
 func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRestartResponse, error) {
 	if !hubRestartSupported() {
-		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errInPlaceRestartUnsupported)
+		return appwire.HubRestartResponse{}, hubcore.WireRefusal(appwire.InPlaceRestartUnsupported, errInPlaceRestartUnsupported)
 	}
 	if errHubLaunchEntrypoint != nil {
-		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errHubLaunchEntrypoint)
+		return appwire.HubRestartResponse{}, hubcore.WireRefusal(appwire.InPlaceRestartUnsupported, errHubLaunchEntrypoint)
 	}
 	if hubLaunchEntrypoint == "" {
-		return appwire.HubRestartResponse{}, wireRefusal(appwire.InPlaceRestartUnsupported, errHubRestartLaunchPath)
+		return appwire.HubRestartResponse{}, hubcore.WireRefusal(appwire.InPlaceRestartUnsupported, errHubRestartLaunchPath)
 	}
 	if _, err := regularLaunchTarget(hubLaunchEntrypoint); err != nil {
 		return appwire.HubRestartResponse{}, err
@@ -123,7 +124,7 @@ func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRes
 	}
 	restartArgs := hubRestartArgsForOrigin(ctx, hubProcessArgs())
 	if err := validateHubRestartConfigFn(ctx, hubLaunchEntrypoint, restartArgs); err != nil {
-		return appwire.HubRestartResponse{}, wireRefusal(appwire.RestartConfigInvalid, err)
+		return appwire.HubRestartResponse{}, hubcore.WireRefusal(appwire.RestartConfigInvalid, err)
 	}
 	// The probe runs the file, so a concurrent build can replace it between
 	// the pin and the probe. The response must name the bytes the scheduler
@@ -133,7 +134,7 @@ func hubRestart(ctx context.Context, _ appwire.HubRestartParams) (appwire.HubRes
 	}
 	pin.shareBinDir = hubLaunchShareBinDir
 	if err := tryLockHubUpdate(); err != nil {
-		return appwire.HubRestartResponse{}, wireRefusal(appwire.UpdateInProgress, err)
+		return appwire.HubRestartResponse{}, hubcore.WireRefusal(appwire.UpdateInProgress, err)
 	}
 	scheduleHubRestartOnly(ctx, pin, hubLaunchEntrypoint, restartArgs)
 	return appwire.HubRestartResponse{

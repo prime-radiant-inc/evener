@@ -890,7 +890,7 @@ func refusedBeforeSend(clientMutationID string, err error) error {
 	} else {
 		refusal = refusal.NotAccepted(clientMutationID)
 	}
-	return causedWireError{wire: refusal, cause: err}
+	return hubcore.CausedWireError{Wire: refusal, Cause: err}
 }
 
 // uncheckedError is the failure of a read that a check before the send needed.
@@ -1538,22 +1538,24 @@ func newHubAppServerWithNavigationAndTraceAndSchedules(cfg hubcore.WebConfig, so
 	// serve evener/auth/apiKey/set while refusing the push with "credential push
 	// requires a local credentials store".
 	authStateRoot := hubAuthStateRoot(cfg)
-	authController := newHubAuthControllerWithStore(authStateRoot, cfg.CredsStore)
-	authController.reg = cfg.Registry
-	authController.providersConfigPath = cfg.ProvidersConfigPath
-	authController.noUserLayer = cfg.NoUserLayer
+	authController := newHubAuthControllerWithOptions(authStateRoot, AuthOptions{
+		Store:               cfg.CredsStore,
+		Registry:            cfg.Registry,
+		ProvidersConfigPath: cfg.ProvidersConfigPath,
+		NoUserLayer:         cfg.NoUserLayer,
+	})
 	var instancesController *hubInstancesController
 	if cfg.Registry != nil {
-		instancesController = &hubInstancesController{
-			reg:                           cfg.Registry,
-			providersConfigPath:           cfg.ProvidersConfigPath,
-			auth:                          authController,
-			providerAvailabilitySupported: cfg.AvailabilityProbe,
-		}
+		instancesController = newHubInstancesController(InstancesConfig{
+			Registry:                      cfg.Registry,
+			ProvidersConfigPath:           cfg.ProvidersConfigPath,
+			Auth:                          authController,
+			ProviderAvailabilitySupported: cfg.AvailabilityProbe,
+		})
 		// The device login writes its record through the auth controller, so
 		// the instances controller learns of that write here; otherwise the
 		// next notice sweep would announce the login RPC's own write again.
-		authController.copilotRecordAdopted = instancesController.adoptCopilotAuthSignature
+		authController.setCopilotRecordAdopted(instancesController.adoptCopilotAuthSignature)
 		if observeInstancesController != nil {
 			observeInstancesController(instancesController)
 		}
@@ -2156,14 +2158,14 @@ func registerAuthHandlers(server *appserver.Server, authController *hubAuthContr
 	// status (its Error) with no write behind it, so it is announced the way a
 	// write is: clients re-read statuses on evener/auth/updated. It is set here,
 	// before the server serves, and never again: probes read it unlocked.
-	authController.credentialRejectionChanged = func(name string) {
+	authController.setCredentialRejectionChanged(func(name string) {
 		status, err := authController.Status(appwire.AuthStatusParams{Provider: name})
 		if err != nil {
 			notifyInstanceUpdated(server, "")
 			return
 		}
 		notifyAuthUpdated(server, status.Provider, status.ActiveSource, "")
-	}
+	})
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerAuthStatus, func(_ context.Context, params appwire.AuthStatusParams) (appwire.AuthStatusResponse, error) {
 		return authController.Status(params)
 	})
@@ -2245,7 +2247,7 @@ func registerInstanceHandlers(server *appserver.Server, instancesController *hub
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceList, func(_ context.Context, _ appwire.EmptyParams) (appwire.InstanceListResponse, error) {
 		return instancesController.List(), nil
 	})
-	if instancesController.providersConfigPath == "" {
+	if !instancesController.hasUserLayerPath() {
 		return
 	}
 	// The controller owns the post-commit notification (#6224): every mutation
@@ -2297,13 +2299,13 @@ func registerInstanceHandlers(server *appserver.Server, instancesController *hub
 				return list, nil
 			}
 			// A rename that persisted before it failed is a write that stands,
-			// so it is announced (writeApplied, which the mutation folded onto
+			// so it is announced (hubcore.WriteApplied, which the mutation folded onto
 			// its error) and the error goes back carrying
 			// ErrorInstanceRenamePersisted, so the client that asked reports the
 			// standing rename rather than a failed save.
 			persisted, wireErr := instanceRenameError(err)
 			if persisted {
-				return list, writeApplied(wireErr)
+				return list, hubcore.WriteApplied(wireErr)
 			}
 			return list, wireErr
 		})
@@ -2311,13 +2313,13 @@ func registerInstanceHandlers(server *appserver.Server, instancesController *hub
 	appserver.HandleTyped(server.Router(), appwire.MethodEvenerInstanceRemove, func(_ context.Context, params appwire.InstanceRemoveParams) (appwire.InstanceListResponse, error) {
 		return instanceWrite(func() (appwire.InstanceListResponse, error) {
 			// A removal whose credential deletion applied before it failed is a
-			// write that stands, so it is announced (writeApplied, which the
+			// write that stands, so it is announced (hubcore.WriteApplied, which the
 			// mutation folded onto its error) and the error goes back carrying
 			// ErrorInstanceRemoveApplied, so the client that asked reconciles the
 			// standing removal rather than a failed remove it would retry.
 			applied, wireErr := instanceRemoveError(instancesController.Remove(params))
 			if applied {
-				return appwire.InstanceListResponse{}, writeApplied(wireErr)
+				return appwire.InstanceListResponse{}, hubcore.WriteApplied(wireErr)
 			}
 			if wireErr != nil {
 				return appwire.InstanceListResponse{}, wireErr
@@ -2617,7 +2619,7 @@ func notifyAuthUpdated(server *appserver.Server, provider, activeSource, originC
 // notifyAuthWrite broadcasts what a credential or OAuth write actually
 // knows. A clean read (err == nil) has the real provider and active source,
 // so it broadcasts those. A write that applied but whose status read failed
-// (writeApplied's shape) has neither: status is the read's own zero-value
+// (hubcore.WriteApplied's shape) has neither: status is the read's own zero-value
 // fallback (AuthStatusResponse{Provider: name}, ActiveSource == ""), and
 // broadcasting that would announce "nothing active" as fact when the truth
 // was never read. That case broadcasts the no-data form notifyInstanceUpdated
@@ -2627,7 +2629,7 @@ func notifyAuthWrite(server *appserver.Server, err error, status appwire.AuthSta
 	switch {
 	case err == nil:
 		notifyAuthUpdated(server, status.Provider, status.ActiveSource, originClientID)
-	case writeDidApply(err):
+	case hubcore.WriteDidApply(err):
 		// The no-data form, deliberately WITHOUT the origin. The originating
 		// credential mutation failed, so it cannot attribute this broadcast as
 		// its own success anyway - and echoing the origin would make this

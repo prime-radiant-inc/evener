@@ -125,7 +125,7 @@ func guardBridgeOnly(ctx context.Context, refuse func(reason string) error) erro
 // as `probe-failed` rather than as a host that is down.
 func guardAttachedProbeSession(ctx context.Context) error {
 	return guardBridgeOnly(ctx, func(reason string) error {
-		return wireRefusal(appwire.Unavailable, fmt.Errorf("%w: %s", errProbeUnauthenticated, reason))
+		return hubcore.WireRefusal(appwire.Unavailable, fmt.Errorf("%w: %s", errProbeUnauthenticated, reason))
 	})
 }
 

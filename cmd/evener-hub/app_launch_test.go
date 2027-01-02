@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/launchconfig"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/internal/testperm"
@@ -158,7 +159,7 @@ func TestLaunchController_SetLayer_PublishedButUnsyncedSaveCountsAsApplied(t *te
 	if err == nil {
 		t.Fatal("expected the unsynced save to report an error")
 	}
-	if !writeDidApply(err) {
+	if !hubcore.WriteDidApply(err) {
 		t.Fatalf("SetLayer error = %v, want it marked as an applied write", err)
 	}
 	if err := os.Chmod(dir, 0o700); err != nil {
