@@ -25,7 +25,6 @@ import (
 
 const (
 	defaultJobListLimit         = jobview.DefaultListLimit
-	maxJobListLimit             = jobview.MaxListLimit
 	minJobBlockTimeoutMS        = jobview.MinBlockTimeoutMS
 	maxJobBlockTimeoutMS        = jobview.MaxBlockTimeoutMS
 	jobToolResultDefaultMaxChar = 20_000
@@ -39,8 +38,11 @@ const (
 	jobPhaseToolRunning         = "tool_running"
 )
 
+// TurnSlotOccupancy is the live occupancy snapshot surfaced in job_list and
+// DetailedStatus while any delegate-turn slot is held.
+type TurnSlotOccupancy = delegatetree.TurnSlotOccupancy
+
 type (
-	TurnSlotOccupancy    = delegatetree.TurnSlotOccupancy
 	turnSlotOccupancy    = delegatetree.TurnSlotOccupancy
 	jobListResult        = delegatetree.JobListResult
 	jobListEntry         = delegatetree.JobListEntry
@@ -50,19 +52,17 @@ type (
 )
 
 var (
-	clampJobBlockTimeout  = jobview.ClampBlockTimeout
-	jobListFilterFromArgs = jobview.FilterFromArgs
-	jobStatusArrayArg     = jobview.StatusArrayArg
-	jobTypeArrayArg       = jobview.TypeArrayArg
-	shortTimestamp        = jobview.ShortTimestamp
-	collapseWhitespace    = jobview.CollapseWhitespace
-	classifyStopOutcome   = jobview.ClassifyStopOutcome
-	jobListItemActivity   = delegatetree.JobListItemActivity
-	formatJobList         = delegatetree.FormatJobList
-	formatJobStop         = delegatetree.FormatJobStop
-	formatDelegateSend    = delegatetree.FormatDelegateSend
-	validateDelegateLabel = delegatetree.ValidateLabel
-	decodeDelegateArgs    = delegatetree.DecodeArgs
+	clampJobBlockTimeout   = jobview.ClampBlockTimeout
+	jobListFilterFromArgs  = jobview.FilterFromArgs
+	jobStatusArrayArg      = jobview.StatusArrayArg
+	jobTypeArrayArg        = jobview.TypeArrayArg
+	classifyStopOutcome    = jobview.ClassifyStopOutcome
+	jobListItemActivity    = delegatetree.JobListItemActivity
+	formatJobList          = delegatetree.FormatJobList
+	formatJobStop          = delegatetree.FormatJobStop
+	formatDelegateSend     = delegatetree.FormatDelegateSend
+	validateDelegateLabel  = delegatetree.ValidateLabel
+	decodeDelegateArgs     = delegatetree.DecodeArgs
 	normalizeDelegateArgs  = delegatetree.NormalizeArgs
 	errHubWatchUnavailable = watch.ErrHubUnavailable
 	rejectHubWatchArgs     = watch.RejectHubArgs
