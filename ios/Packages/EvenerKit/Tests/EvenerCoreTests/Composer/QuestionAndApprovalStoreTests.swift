@@ -69,6 +69,14 @@ struct QuestionStoreTests {
         #expect(try JSONDecoder().decode(AskAnswer.self, from: data) == chosen)
         store.writeOwnAnswer(for: key)
         #expect(store.answers[key]?.resolution == custom)
+        // Pasting over the option brings the typed answer back first, then
+        // adds the pasted text to it, so nothing typed is lost.
+        store.setResolution(option, for: key)
+        store.writeOwnAnswer(for: key)
+        let typed = try #require(store.answers[key]?.resolution)
+        guard case .free(let text) = typed else { Issue.record("the typed answer did not come back"); return }
+        store.setResolution(.free(text: text + ", then this"), for: key)
+        #expect(store.answers[key]?.resolution == .free(text: "Another answer, then this"))
         store.setResolution(nil, for: key)
         store.setResolution(option, for: key)
         // Nothing was typed before this option, so none is set aside.

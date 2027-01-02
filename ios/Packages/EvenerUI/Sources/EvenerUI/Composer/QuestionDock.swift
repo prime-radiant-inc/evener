@@ -306,8 +306,11 @@ private struct QuestionComposer: View {
         store.reply(for: batch.id) != nil && unanswered.isEmpty
     }
 
-    /// Text pasted into the answer field becomes the answer.
+    /// Text pasted into the answer field becomes the answer. Pasting over an
+    /// option adds to the typed answer the option set aside, as a tap on the
+    /// field would bring it back.
     private func paste(_ text: String) {
+        if store.hasOwnAnswerSetAside(for: active.key) { store.writeOwnAnswer(for: active.key) }
         let joined = (freeText ?? "") + text
         store.setResolution(.free(text: joined), for: active.key)
         focused = true

@@ -796,7 +796,11 @@ final class DockTests: EvenerUITestCase {
         launch("-demo", "-session", "question")
         let field = waitFor("dock.question.otherField")
         field.tap()
-        field.typeText("Keep a week\nand ask again")
+        field.typeText("Keep a week")
+        // A press of Return itself, which the setting governs. Typing a line
+        // feed inserts a line whatever the setting says.
+        field.typeKey("\n", modifierFlags: [])
+        field.typeText("and ask again")
         XCTAssertEqual(field.value as? String, "Keep a week\nand ask again")
         XCTAssertTrue(waitFor("dock.question").exists, "Return sent the answer before it was finished")
         XCTAssertTrue(waitFor("dock.question.send").isEnabled)
