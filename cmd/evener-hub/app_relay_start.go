@@ -218,7 +218,7 @@ func (r *hubRelay) claimRelayHandle(ctx context.Context, target relayStartTarget
 			}
 			return true, nil
 		}
-		registered, err := withDeletionTargetOwnership(ctx, r.cfg, subscribeParams.Ref, threadID, "", registerExisting)
+		registered, err := withDeletionTargetOwnershipLookup(ctx, r.cfg, r.targetState, subscribeParams.Ref, threadID, "", registerExisting)
 		if err != nil {
 			return relayClaim{}, false, err
 		}
@@ -273,13 +273,13 @@ func (r *hubRelay) publishRelay(ctx context.Context, target relayStartTarget, cl
 	if err != nil {
 		return nil, fail(err, nil)
 	}
-	if err := deletionFenceError(r.cfg, subscribeParams.Ref, threadID, ""); err != nil {
+	if err := r.deletionFenceError(subscribeParams.Ref, threadID, ""); err != nil {
 		return nil, fail(err, nil)
 	}
 	appserver.MarkSlowRead(ctx, "subscribe", appwire.Ref{})
 	notifications, subscribeErr := source.SubscribeThread(relayCtx, subscribeParams)
 	appserver.MarkSlowRead(ctx, "hub", appwire.Ref{})
-	if fenceErr := deletionFenceError(r.cfg, subscribeParams.Ref, threadID, ""); fenceErr != nil {
+	if fenceErr := r.deletionFenceError(subscribeParams.Ref, threadID, ""); fenceErr != nil {
 		subscribeErr = fenceErr
 	}
 	r.mu.Lock()

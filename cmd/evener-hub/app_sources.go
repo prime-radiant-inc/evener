@@ -59,6 +59,16 @@ func withDeletionTargetOwnership[R any](
 	ref, threadID, clientMutationID string,
 	action func() (R, error),
 ) (R, error) {
+	return withDeletionTargetOwnershipLookup(ctx, cfg, deletionTargetState, ref, threadID, clientMutationID, action)
+}
+
+func withDeletionTargetOwnershipLookup[R any](
+	ctx context.Context,
+	cfg hubcore.WebConfig,
+	lookup deletionTargetLookup,
+	ref, threadID, clientMutationID string,
+	action func() (R, error),
+) (R, error) {
 	epoch := sessionRequestRecoveryEpoch(ctx, cfg, ref, threadID)
 	unlock, err := lockDeletionTarget(ctx, cfg, ref, threadID)
 	if err != nil {
@@ -66,7 +76,7 @@ func withDeletionTargetOwnership[R any](
 		return zero, err
 	}
 	defer unlock()
-	if err := deletionFenceError(cfg, ref, threadID, clientMutationID); err != nil {
+	if err := lookup.fenceError(cfg, ref, threadID, ref, clientMutationID); err != nil {
 		var zero R
 		return zero, err
 	}

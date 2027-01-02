@@ -76,6 +76,7 @@ func newSourceRetryHub(t *testing.T, republish bool, configure ...func(*hubcore.
 	}
 	t.Cleanup(func() { hubRosterRefresh = previous })
 	appServer := newHubAppServer(cfg, sources)
+	t.Cleanup(func() { _ = appServer.Shutdown(context.Background()) })
 	hub := httptest.NewServer(http.HandlerFunc(appServer.ServeWebSocket))
 	t.Cleanup(hub.Close)
 	return &sourceRetryHub{
@@ -125,17 +126,16 @@ func TestHubRPCThreadReadKeepsTargetDeletedResolutionTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture := newSourceRetryHub(t, false, func(cfg *hubcore.WebConfig) { cfg.DeletionStore = store })
 	original := deletionTargetState
-	checks := 0
+	var checks atomic.Int32
 	deletionTargetState = func(*hubcore.DeletionStore, string, string) (hubcore.DeletionState, bool) {
-		checks++
 		// The subscription admission and the read's own entry check pass; the
 		// deletion publishes before the resolution fences the target under the
 		// ownership alias.
-		return hubcore.DeletionStateDeleting, checks > 2
+		return hubcore.DeletionStateDeleting, checks.Add(1) > 2
 	}
 	t.Cleanup(func() { deletionTargetState = original })
+	fixture := newSourceRetryHub(t, false, func(cfg *hubcore.WebConfig) { cfg.DeletionStore = store })
 
 	_, err = fixture.client.ThreadRead(context.Background(), liveReadParams(fixture.session))
 	if !isTargetDeletedError(err) {
@@ -145,8 +145,8 @@ func TestHubRPCThreadReadKeepsTargetDeletedResolutionTerminal(t *testing.T) {
 	// read's own entry fence, and the third is the one
 	// sourceForThreadWithDeletionFence runs. Pinning the count keeps this test
 	// exercising the resolution branch instead of an earlier check.
-	if checks != 3 {
-		t.Fatalf("deletion checks = %d, want admission, entry, and the resolution fence", checks)
+	if got := checks.Load(); got != 3 {
+		t.Fatalf("deletion checks = %d, want admission, entry, and the resolution fence", got)
 	}
 	if got := fixture.refreshes.Load(); got != 0 {
 		t.Fatalf("roster refreshes = %d, want none for a target-deleted fence", got)
