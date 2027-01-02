@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
@@ -286,4 +289,58 @@ func (s *Session) adoptReplyLocked(t schema.Turn) {
 	// pause_turn continuation, a bare-text retry, the next tool round).
 	s.roundID = ""
 	s.noteAgentMessageLocked(lastAgentText(t.Message))
+}
+
+// lastAgentText is the text of the agent message an assistant response records
+// last: its last text part that says something, the one the transcript shows
+// last (internal/apptranscript projects each text part as its own agentMessage
+// item). Reasoning, redacted reasoning and tool calls are not agent messages,
+// so none of them reaches a row.
+func lastAgentText(message llm.Message) string {
+	for _, part := range slices.Backward(message.Content) {
+		if part.Kind == llm.ContentText && strings.TrimSpace(part.Text) != "" {
+			return part.Text
+		}
+	}
+	return ""
+}
+
+// noteAgentMessageLocked records the opening of an agent message the session
+// just wrote to its transcript, which its Finished row shows (S1d): one line
+// cut to the wire's bound. A message with no text leaves the last one
+// standing. The caller holds s.mu.
+func (s *Session) noteAgentMessageLocked(text string) {
+	if excerpt := appwire.Excerpt(text, appwire.MaxMessageExcerptRunes); excerpt != "" {
+		s.lastMessage = excerpt
+	}
+}
+
+type internalTranscriptInputKey struct{}
+
+// Call before session/transcript leaf locks. The descriptor's physical store
+// owner is not necessarily the delegate's logical parent.
+func (s *Session) transcriptAuthor() schema.TranscriptAuthor {
+	if s.delegateController != nil && s.owningDelegateID != "" {
+		c := s.delegateController
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.durable.TranscriptAuthor(s.owningDelegateID, c.rootSessionID)
+	}
+	if s.id == "" {
+		return schema.TranscriptAuthor{Kind: schema.TranscriptAuthorUnknown}
+	}
+	return schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: s.id}
+}
+
+func (c *delegateTreeController) transcriptActorAuthorLocked(actor delegateActor) schema.TranscriptAuthor {
+	if actor.lease != nil {
+		return c.durable.TranscriptAuthor(actor.lease.delegateID, c.rootSessionID)
+	}
+	return schema.TranscriptAuthor{Kind: schema.TranscriptAuthorAgent, SessionID: actor.rootSessionID}
+}
+
+func (s *Session) roundTranscriptAuthorship() *schema.TranscriptAuthorship {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.roundAuthorship.Clone()
 }

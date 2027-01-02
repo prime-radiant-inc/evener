@@ -1213,7 +1213,7 @@ Provider messages, response bodies, raw error codes, prompts, summaries, headers
 and credentials are excluded. The client projection keeps its existing
 `raw.warning` fields: `code`, `source`, `title` and `hint`.
 
-The [session warning publisher](../../agent/summary_diagnostics.go) logs the safe
+The [session warning publisher](../../agent/session_events.go) logs the safe
 record once with `code` and `session_id`, independently of the opt-in API logger.
 The daemon launcher's private stderr file is `run/logs/daemon-<session-id>.log`
 under its state root. A delegate sharing the root daemon's log still records its

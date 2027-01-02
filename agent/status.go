@@ -21,9 +21,12 @@ import (
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 func detailedStatusMCPServers(s *Session) []mcpconfig.ServerInfo { return s.mcp.ServerInfos() }
@@ -398,7 +401,7 @@ func (s *Session) DetailedStatus() DetailedStatus {
 		ds.Jobs = projectJobStatusInfos(s.jobManager.listing().StatusJobs())
 		// This manager's own rows only. Aggregating descendants here would reach
 		// into other sessions' job-manager locks from inside the envelope-sampling
-		// surface, which the sampling contract forbids (session_envelope_sampling.go:
+		// surface, which the sampling contract forbids (status.go:
 		// a sampled method may take this session's mu and nothing else -- the event
 		// bridge calls it, and a manager lock held across an emit would then block
 		// event consumption). The receiver rollup -- a watch armed on a descendant's
@@ -722,3 +725,160 @@ func projectJobStatusInfos(records []*jobstore.JobRecord) []JobStatusInfo {
 	}
 	return jobs
 }
+
+// WorkMillisSnapshot returns the session's accumulated wall-clock work time
+// across all completed turns (and any dying turn accumulated by Close()
+// mid-turn), in milliseconds. It does not include the in-flight turn's
+// elapsed time — that is only added at the next processing boundary
+// (finishProcessingAtBoundary) or on Close() mid-turn. Pull-callback-fed
+// counterpart to Meta().WorkMillis, for callers that want the live metric
+// without paying for a full Meta() snapshot (WS2 A7).
+func (s *Session) WorkMillisSnapshot() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workMillis
+}
+
+// ActiveTurnStartedAtMillis returns the Unix timestamp in milliseconds the
+// in-flight turn began, or 0 when no turn is running. Milliseconds is the wire
+// contract for appwire.EvenerThread.ActiveTurnStartedAt (the web reducer reads it
+// as epoch-ms; the sibling WorkMillis is likewise ms) — emitting seconds here
+// mixes units with the frontend's ms `now` and clocks a ~500000h phantom span.
+// Mirrors the same state-plus-turnStartedAt guard as accumulateWorkLocked (WS2 A7).
+func (s *Session) ActiveTurnStartedAtMillis() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state == SessionProcessing && !s.turnStartedAt.IsZero() {
+		return s.turnStartedAt.UnixMilli()
+	}
+	return 0
+}
+
+// FailedToolCallsSnapshot returns how many of this session's tool calls have
+// failed so far, and whether anyone counted — the live counterpart to the
+// hub's transcript scan of a finished session (kata 12rq).
+//
+// The count comes from the transcript WRITER, which sees every entry as it is
+// recorded and is seeded on resume from the entries already on the file. That
+// makes it complete by construction for a running session, which neither
+// available alternative is: re-reading the file on demand returns a floor,
+// because the session is still appending to it, and counting the session's
+// in-memory history sheds everything compaction summarized away. A count that
+// is low but nonzero is the worst answer available here — it wears
+// session-level authority while under-reporting, which is exactly the
+// misreading the figure exists to prevent — so the honest fallback is silence.
+//
+// ok is false when there is no transcript to count (no state directory, or a
+// writer that failed to open). Nil on the wire, and the client renders nothing
+// rather than a fabricated "0 failed". A measured zero is a different claim and
+// reports ok.
+//
+// Pull-callback-fed, like WorkMillisSnapshot: read on demand by the daemon's
+// status projection rather than pushed on every event.
+// The session lock snapshots the current writer because attention recovery may
+// replace a resumed handle after re-establishing transcript durability. The
+// writer's own mutex guards the count.
+func (s *Session) FailedToolCallsSnapshot() (int, bool) {
+	return s.attachedTranscript().FailedToolCalls()
+}
+
+// CumulativeUsageSnapshot returns the session's running self-only token
+// totals from the context manager. Returns the zero llm.Usage when the
+// context manager is not initialized, mirroring contextPressure's nil-guard.
+// Pull-callback-fed counterpart to Meta().CumulativeUsage (WS2 A7).
+func (s *Session) CumulativeUsageSnapshot() llm.Usage {
+	if s.contextMgr == nil {
+		return llm.Usage{}
+	}
+	return s.contextMgr.CumulativeUsage()
+}
+
+// EnvelopeSampling is every Session read the daemon's AUTHORITATIVE event
+// consumer performs, and the only ones it may perform.
+//
+// The daemon uses this interface for the root envelope's pre-bridge seed and for
+// checkpoint/legacy sampling (server/thread_envelope.go's facetsByEvent,
+// implemented by cmd/evener's liveThreadEnvelopeSource). Typed task and goal
+// carriers do not sample through it: they patch root/descendant cached state
+// inside CommitProjection. Sampling still runs ON THE DRAIN GOROUTINE, inside
+// the same call that is consuming the session's event stream.
+// Explicit pending-ask pages also use PendingAskSnapshot, outside projection
+// locks, without widening the authoritative consumer's permitted lock set.
+//
+// THE RULE, and it is a deadlock rule rather than a style one:
+//
+//	A method on this interface may take Session.mu, then executionAnnouncements.mu.
+//	It may take no other lock that lives in package agent.
+//
+// Since the feed became lossless, an emitter whose buffer is full WAITS
+// (session_events.go's sendEvent). Four locks are held across live emits today
+// on purpose — responseSideEffectsMu around a tool call's side-effect bundle,
+// queueEventsMu around a queue mutation and its announcement, queuePersistMu
+// around the snapshot-then-write, and subagent.mu around a delegate handoff. If
+// a sample taken here blocks on one of them, the consumer stops draining, the
+// buffer fills, and the emitter blocks holding that same lock. Neither side can
+// move, and because the blocked send holds eventStream.mu.RLock the session can no
+// longer even be CLOSED (Close needs eventStream.mu.Lock).
+//
+// Session.mu's WRITE lock is safe by construction rather than
+// by convention: the emit path re-acquires it (emit -> activeCausalProvenance),
+// so agent code cannot hold it across an emit without self-deadlocking on the
+// first execution. session_emit_lock_guard_test.go pins that. Its READ lock
+// carries no such guarantee — a read-lock holder reaches emit's read lock as a
+// second reader, which parks only while a writer is pending — so read-lock
+// holders must not emit: a read lock is a leaf that touches only guarded fields,
+// takes nothing else, and never emits. TestSessionReadLockIsALeaf pins it. No
+// other lock in
+// this package has anything equivalent. The execution announcement leaf is the
+// other allowed lock: its recorded listener never takes Session.mu and releases
+// the leaf before emitting. A sampler taking mu then the leaf cannot cycle with
+// it.
+// LatestExecutionTurnID projects the atomic pair read by LatestExecutionFrontier;
+// the descendant route uses that pair accessor outside all server/projection locks
+// and is covered by the same forbidden-lock proof without widening this interface.
+//
+// WHY THIS IS A NAMED INTERFACE and not just *Session. The rule constrains a
+// call graph inside agent, but the person who breaks it is adding an envelope
+// seed/checkpoint facet in server/ and cmd/evener/, where none of the above is
+// visible. Typing the daemon's window as this interface means a new sampled
+// value cannot be added without adding a method HERE — in the file that states
+// the rule, next to
+// session_envelope_sampling_test.go, which proves it for every method the
+// interface declares. A type assertion back to *Session still escapes it; what
+// that costs is that escaping becomes a written decision instead of an omission.
+//
+// The cb1k audit established the other half of the picture: the locks the
+// consumer reaches OUTSIDE agent (jobstore's, the transcript writer's, the task
+// and goal stores') cannot be held across an emit at all, because those packages
+// invoke no caller-supplied callback under them. So constraining this surface
+// closes the direction that was left open.
+type EnvelopeSampling interface {
+	LatestExecutionTurnID() string
+	// ContextStatus returns the context pair from one shared history snapshot
+	// and one profile/measurement snapshot, not a globally atomic session
+	// instant.
+	ContextStatus() (ContextMetrics, float64)
+	DetailedStatus() DetailedStatus
+	// ClientMutationProjectionSnapshot returns the queue and pending-input view
+	// with the mutation-store revision it was read at, from one committed snapshot.
+	ClientMutationProjectionSnapshot() (appwire.QueueState, []appwire.PendingMutation, uint64)
+	ConversationProvenance() *appwire.ConversationProvenanceState
+	PendingAskSnapshot() (*appwire.PendingQuestion, *appwire.PendingAskState)
+	// AwaitingAnswerState reports a pause on a free-form human answer and the
+	// execution turn ID that paused it, sampled atomically under Session.mu only.
+	AwaitingAnswerState() (bool, string)
+	TasksWithError() ([]task.Task, error)
+	GoalStatus() (status string, iterations int, ok bool)
+	WorkMillisSnapshot() int64
+	CumulativeUsageSnapshot() llm.Usage
+	ActiveTurnStartedAtMillis() int64
+	FailedToolCallsSnapshot() (count int, measured bool)
+	RestingFailure() *appwire.ThreadFailure
+	PendingEscalations() []events.SandboxEscalationRequestedData
+	ReasoningEffort() string
+	VisionModel() string
+	Profile() *provider.Profile
+	Meta() schema.SessionMeta
+}
+
+var _ EnvelopeSampling = (*Session)(nil)

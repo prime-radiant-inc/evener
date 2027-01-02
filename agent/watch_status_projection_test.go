@@ -1083,7 +1083,7 @@ func TestLiveWatchStatusesKnownEmptyIsNotEmptyAnswer(t *testing.T) {
 // receiver rollup that reaches into a descendant's manager is sampled by the
 // thread LIST path instead. The split is the sampling contract's: a method on
 // the envelope surface runs on the event bridge, where taking another session's
-// manager lock could block event consumption (see session_envelope_sampling.go),
+// manager lock could block event consumption (see status.go),
 // so the rollup has to leave the bridge -- and it does, because the LIST path
 // answers the same question outside it.
 func TestDetailedStatusWatchesStayOffTheDescendantManagers(t *testing.T) {

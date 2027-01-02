@@ -26,7 +26,7 @@ resolve these refs. A ref reveals neither a path nor tool arguments.
    recover. A difference between the two strings alone does not
    trigger capture.
 2. In [tool dispatch](../../session_tools.go),
-   [`retainToolArtifact`](../../session_tool_artifacts.go) checks
+   [`retainToolArtifact`](../../tool_output_fold.go) checks
    `Truncated`. On success it appends the ref and a read instruction
    to `Output`. The end event can carry `output_ref` even when the
    event's text is an excerpt. A failed write appends `retention_failed`

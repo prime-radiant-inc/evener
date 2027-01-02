@@ -18,7 +18,7 @@ import (
 )
 
 // These tests enforce the rule stated on EnvelopeSampling
-// (session_envelope_sampling.go): a sample the daemon's authoritative event
+// (status.go): a sample the daemon's authoritative event
 // consumer takes runs on the drain goroutine, so it may block only on Session.mu
 // and the execution-frontier leaf, whose listener never takes Session.mu.
 //

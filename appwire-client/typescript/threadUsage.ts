@@ -66,7 +66,7 @@ export function tokenUnitLabel(scope: SessionTokens["scope"] | undefined): strin
 // The thread-level cumulative usage is preferred: the daemon accumulated it
 // across every turn, including ones no client ever loaded. It is absent for
 // real sessions though - a fork child's meta is written by
-// agent/fork.go's writeForkChild, which stamps no CumulativeUsage at all, and
+// agent/session_restore.go's writeForkChild, which stamps no CumulativeUsage at all, and
 // any session whose meta predates that field has none either. The transcript
 // still records per-turn usage in both cases (it is what the per-turn stamps
 // in the transcript render from), so summing the loaded turns recovers the

@@ -75,7 +75,7 @@ jobs running. Check the tool result for a warning about those jobs.
   Hand the timing and purpose to a persistent session. To follow a
   background shell to completion, install a progress watch
   before yielding. An unwatched background shell can be stopped during
-  the drain. After a final answer, the [drain](../../agent/session_jobtree_drain_terminal.go)
+  the drain. After a final answer, the [drain](../../agent/session_jobtree_drain.go)
   drops queued watch notices at entry. A durable pending watch send
   can reappear, and later frames can still arrive. An unseen job
   completion can start a turn whose reply becomes the answer.
@@ -179,7 +179,7 @@ A successful quiet call records `communicate_quiet` and
 `communicate_quiet_note`. [Normalization](../../agent/schema/turn.go)
 folds whitespace without truncating the quiet note.
 
-Check how the round ended as well. A [post-tool hook](../../agent/turn_tools.go)
+Check how the round ended as well. A [post-tool hook](../../agent/turn_round.go)
 can stop the round after Evener saves the result. If no question or
 visible reply wins, the hook stop takes precedence over the quiet
 wait. The steering record uses the first nonempty line of the

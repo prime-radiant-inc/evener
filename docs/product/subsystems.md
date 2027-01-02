@@ -211,7 +211,7 @@ For [history serving facts](history-content.md#serving-facts-and-status-comparis
 **S10** owns saved-index coverage and the execution frontier of each immutable
 view. In **S09**, [`conversation.ExecutionAnnouncements`](../../agent/internal/conversation/announcements.go)
 owns the recorded frontier and queues first-record announcements.
-The [session's writer hook](../../agent/session_frontier.go) stamps the turn ID
+The [session's writer hook](../../agent/session_events.go) stamps the turn ID
 and sequence under the frontier lock, even if a retained record still needs
 to sync. It releases that lock and calls the external listener before queuing
 the announcement. Restore seeds an empty frontier from validated history.
@@ -611,7 +611,7 @@ and [recovers steering provenance](../../agent/internal/conversation/steering.go
 from journal records. The [delegate store](../../agent/internal/delegatestore/transcript_author.go)
 identifies the logical parent from durable lineage.
 
-S09's [event stream](../../agent/event_stream.go) serializes sends with close.
+S09's [event stream](../../agent/session_events.go) serializes sends with close.
 A full queue can drop local events until a lossless consumer registers;
 descendant forwarding continues independently. The [close deadline](../../agent/session_close.go)
 is published outside the stream lock so a waiting sender can observe it.
@@ -740,7 +740,7 @@ When queued messages become one steering input, [admission](../../agent/internal
 combines them in order, adjusts mention offsets and renumbers colliding
 attachment markers in both the text and the attachments.
 Command selection resolves catalog keys and expands bodies in
-[session command selection](../../agent/session_command_selection.go), records
+[session command selection](../../agent/session_skills.go), records
 preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
 and [admission](../../agent/internal/admission/commands.go) appends the selected
 bodies beside the original input.
@@ -751,14 +751,14 @@ or command selections, and
 before the session appends the turn.
 The loop owns queue claims, lock lifetimes, effects and ordering, and
 evaluates the goal when admission allows it.
-One [native run](../../agent/turn_run.go) lasts for one input. Its
+One [native run](../../agent/turn_attempt.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
 pending previews across rounds. It times each round, passes tool calls from
 the filtered reply to execution and decides when to repeat, advance or finish. The
 [session](../../agent/session_lifecycle.go) makes the model call,
 [applies reply classification and tool-call stripping](../../agent/internal/turn/reply.go),
 handles the
-[response](../../agent/turn_round.go) and [executes tools](../../agent/turn_tools.go).
+[response](../../agent/turn_round.go) and [executes tools](../../agent/turn_round.go).
 The driver checks for [repeated tool calls](../../agent/internal/turn/tool_loops.go)
 across rounds of that input. It counts tool rounds, server continuations and
 empty or bare-text retries separately. The

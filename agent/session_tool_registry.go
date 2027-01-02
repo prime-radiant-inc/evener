@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -34,6 +35,7 @@ import (
 	"primeradiant.com/evener/agent/skill"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 // toolDeps is the dependency surface the core tool handler closures need from
@@ -910,4 +912,92 @@ func omitOneShotCeremonyTools(reg *tool.Registry, s *Session) {
 		}
 	}
 	s.setOneShotOmittedTools(omitted)
+}
+
+// CoreToolNames returns the sorted names of the core tools that carry a compiled
+// argument schema — the exact ordered set FuzzToolArgsValidate indexes its table
+// by (nameIndex % len). It is the single source of truth a corpus harvester
+// (cmd/evener-fuzz-harvest) uses to map a recorded tool-call name to the fuzz
+// target's index, so harvested toolargs seeds address the right tool's schema.
+//
+// It stands up a throwaway session over a temp directory (no network: an empty
+// client makes the live-model probe fall back immediately) to run the real
+// registerCoreTools wiring, then returns the registry's schema-bearing names.
+func CoreToolNames() ([]string, error) {
+	dir, err := os.MkdirTemp("", "evener-coretools-")
+	if err != nil {
+		return nil, fmt.Errorf("temp dir: %w", err)
+	}
+	defer os.RemoveAll(dir) //nolint:errcheck
+
+	sess, err := NewSession(llm.NewClient(), provider.NewOpenAIProfile("gpt-5"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
+	if err != nil {
+		return nil, fmt.Errorf("new session: %w", err)
+	}
+	defer sess.CloseDiscardingScratch()
+
+	names := sess.reg.Names()
+	kept := make([]string, 0, len(names))
+	for _, name := range names {
+		if rt := sess.reg.Get(name); rt == nil || rt.Schema == nil {
+			continue
+		}
+		kept = append(kept, name)
+	}
+	return kept, nil
+}
+
+// errWaitRefused marks a call refused because its only purpose is to wait. The
+// runtime offers no wait primitive: an agent with nothing else to do ends its
+// turn and the completion wakes it.
+var errWaitRefused = errors.New("wait-shaped call")
+
+// waitRefusalError is the refusal's error. Its text follows the breaker's park
+// convention (tool.ParkPrefix), which other layers count refusals by.
+type waitRefusalError struct{ text string }
+
+func (e waitRefusalError) Error() string        { return tool.ParkPrefix + e.text }
+func (e waitRefusalError) Is(target error) bool { return target == errWaitRefused }
+
+func (s *Session) waitRefusal(what string) error {
+	return waitRefusalError{what + " " + tool.EndTurnToWait(s.resultToolName())}
+}
+
+// jobStatusPollState is the state a running target's job_status result reports
+// apart from its ever-advancing clocks, or "" when the target is not running
+// (a finished target is always worth reading).
+func jobStatusPollState(state any) string {
+	switch st := state.(type) {
+	case jobview.JobStatus:
+		return supervision.JobStatusPollState(st.Status, st.Phase, st.RunningForMS)
+	case delegateStatusResult:
+		return st.jobStatusPollState()
+	}
+	return ""
+}
+
+// refuseRepeatedJobStatus turns a job_status result into a refusal when it
+// repeats the previous call's news-free state. Results that are not a status
+// projection pass through.
+func (s *Session) refuseRepeatedJobStatus(target string, value any, err error) (any, error) {
+	if err != nil {
+		return value, err
+	}
+	sr, ok := value.(tool.StateResult)
+	if !ok {
+		return value, nil
+	}
+	state := jobStatusPollState(sr.State)
+	if s.jobStatusPolls.RepeatsWithoutNews(target, state) {
+		return "", s.waitRefusal(target + " is still running and its status and phase have not changed since your last job_status call.")
+	}
+	return value, nil
+}
+
+// refuseSleepOnlyShell refuses a shell command that only sleeps.
+func (s *Session) refuseSleepOnlyShell(command string) error {
+	if !shelltool.IsSleepOnlyCommand(command) {
+		return nil
+	}
+	return s.waitRefusal("this command only sleeps, and it was not run. Run the work you are waiting for as a background job, then do other work or stop.")
 }

@@ -595,7 +595,7 @@ func assertRetirementEvidenceBlocked(t *testing.T, c *RetirementController, cate
 // async session namer (launchInitialPromptNamer / launchCompactionNamerGated,
 // session_namer.go) in its own goroutine, which is never joined before
 // ProcessInput returns and correctly holds an "autonomous" blocker
-// (session_retirement_evidence.go) until it settles. Waiting on every
+// (session_retirement.go) until it settles. Waiting on every
 // registered sender before reading evidence is what
 // assertRetirementEvidenceEligible and TestRetirementSafetyDetachedLifetime's
 // own raw eligibility check both need to avoid racing that goroutine and

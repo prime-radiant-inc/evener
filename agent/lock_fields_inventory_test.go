@@ -48,7 +48,7 @@ const (
 // and its rule class where the production code and its guard tests state one.
 //
 // The Session struct's lock order is stated beside the struct
-// (agent/session.go), in session_envelope_sampling.go, and in
+// (agent/session.go), in status.go, and in
 // docs/internals/architecture.md. The subagent manager and child lock orders
 // are documented in agent/subagent_manager.go. Leaf exclusions,
 // never-nested rules, read-mode rules, and one-instance guards come from the

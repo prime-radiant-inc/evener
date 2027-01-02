@@ -21,7 +21,7 @@ test("the thread's own cumulative usage is reported as a full-session total", ()
 });
 
 // A session whose persisted meta carries no cumulative total (a fork child -
-// agent/fork.go's writeForkChild never stamps CumulativeUsage) still has real
+// agent/session_restore.go's writeForkChild never stamps CumulativeUsage) still has real
 // per-turn usage in every turn the client loaded, so summing those recovers
 // the figure. These are the two turns of one of Jesse's real fork children.
 test("absent thread usage falls back to the sum over the turns the client loaded", () => {

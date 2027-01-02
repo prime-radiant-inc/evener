@@ -67,7 +67,7 @@ import (
 const modelID = "turncpu-model"
 
 // delegateTurnLimit is the child's default cap on concurrently running
-// delegate turns (agent/tree_counter.go#defaultMaxConcurrentDelegateTurns).
+// delegate turns (agent/session_config.go#defaultMaxConcurrentDelegateTurns).
 // Every delegate runs at once, so a spawn past it fails and its report never
 // comes.
 const delegateTurnLimit = 50

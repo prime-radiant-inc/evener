@@ -95,7 +95,7 @@ applies recovered steering evidence, while
 pending turns and acknowledges recovery outcomes. A stopped session shows the
 same waiting input without writing the recovery result to disk.
 Command selection resolves catalog keys and expands bodies in
-[session command selection](../../agent/session_command_selection.go), records
+[session command selection](../../agent/session_skills.go), records
 preparation evidence in [mutationstore](../../agent/internal/mutationstore/store.go),
 and [admission](../../agent/internal/admission/commands.go) appends selected
 bodies beside the original input. The
@@ -497,7 +497,7 @@ A disk that refuses a claimed message does not lose it, whether the transcript
 refuses its entry or the journal its claim. The message goes back where it was
 claimed from and stays visible there. It is tried once more at once, and after
 that the probe and the wakes leave accepted messages alone until the session's
-[one wait for the disk](../../agent/session_disk_wait.go) ends. That wait grows
+[one wait for the disk](../../agent/session_fail_closed.go) ends. That wait grows
 from a quarter of a second to five seconds until the transcript takes an entry.
 The message then runs once, ahead of those accepted after it, without a client
 or a restart. A steer the disk refused is parked instead and waits for the next

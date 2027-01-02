@@ -169,7 +169,7 @@ export function delegatePacket(
 }
 
 // The daemon's reason codes (agent/delegate_*.go, subagents.go,
-// session_budget.go) said plainly. A reason is a code; a failed run's cause
+// session_execution.go) said plainly. A reason is a code; a failed run's cause
 // in words rides beside it as `error` (#3327). delegateDetails.test.ts reads
 // the Go source and fails when a code there has no words here; the TUI's
 // transcript.SubagentEndingText mirrors this table, and its test holds the two

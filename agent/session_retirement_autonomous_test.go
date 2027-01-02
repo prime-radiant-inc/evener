@@ -1082,7 +1082,7 @@ func TestRetirementAutonomousReLock(t *testing.T) {
 // regression for #1879: launchInitialPromptNamer (session_namer.go) starts
 // the session namer in its own goroutine and never joins it before the
 // triggering ProcessInput returns, while that goroutine correctly holds an
-// "autonomous" blocker (session_retirement_evidence.go) until it settles.
+// "autonomous" blocker (session_retirement.go) until it settles.
 // retirementClaimAfterFirstTurn is the one place assertRetirementEvidenceEligible
 // and TestRetirementSafetyDetachedLifetime's own raw eligibility check both
 // wait for it; this exercises that shared function directly, so reverting its

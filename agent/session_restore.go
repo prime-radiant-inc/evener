@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/afero"
+
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
@@ -1377,4 +1379,116 @@ func (s *Session) runDeferredRestoreSideEffects() error {
 	}
 	s.runPendingSessionStartHooksForRestoreSideEffects(context.Background())
 	return nil
+}
+
+// AsideSession creates a new session branched from a parent session at its
+// tip: the child's transcript is a complete copy of the parent's, with no
+// divergent edit. The child inherits the parent's profile, model, and config
+// (sandbox mode, tool allowances — everything persisted in the session meta),
+// records the parent in its lineage, and gets its own fresh session ID, so it
+// runs as a side thread of the main session. The parent's transcript and meta
+// are left untouched.
+//
+// Use case: asking a distracting question about the main session without
+// derailing it — the user asks in the aside thread while the parent continues.
+func AsideSession(stateDir, parentID string, opts ...ForkOption) (string, error) {
+	return branch.Aside(afero.NewOsFs(), stateDir, parentID, nil, forkOptionsFrom(opts))
+}
+
+// AsideSessionWithConfig creates a full-tip child with config already selected
+// for that child. The final snapshot is supplied to the child writer before its
+// transcript and metadata are published, so a restart cannot observe a stale
+// source selection. Options configure the child ID and model like other forks.
+func AsideSessionWithConfig(stateDir, parentID string, config schema.ConfigSnapshot, opts ...ForkOption) (string, error) {
+	// Snapshot inheritance requires an absolute state root, so a relative --state-dir resolves here.
+	stateDir = schema.CanonicalStateDir(stateDir)
+	return branch.Aside(afero.NewOsFs(), stateDir, parentID, &config, forkOptionsFrom(opts))
+}
+
+// PrepareAsideLaunch publishes an aside under the caller's reserved child ID.
+// Keep the reservation through launch or rollback. The returned rollback only
+// removes this fork's unchanged output.
+func PrepareAsideLaunch(stateDir, parentID, childID string, config schema.ConfigSnapshot) (func() error, error) {
+	return branch.PrepareAsideLaunch(stateDir, parentID, childID, config)
+}
+
+// ForkOption configures optional overrides when branching a session via
+// ForkSession, ForkSessionAtUserTurn, AsideSession, or AsideSessionWithConfig.
+type ForkOption func(*forkOptions)
+
+type forkOptions branch.Options
+
+// WithForkChildID creates the child under an ID the caller chose, so that a
+// caller interrupted here can tell afterwards whether this child was finished:
+// it is once its session meta exists. A retry can finish a verified partial
+// copy. It never overwrites a finished child or another owner's output.
+func WithForkChildID(id string) ForkOption {
+	return func(o *forkOptions) {
+		o.ChildID = id
+	}
+}
+
+// WithForkModel overrides the child session's persisted provider profile and
+// model instead of inheriting the parent's.
+func WithForkModel(profileID, model string) ForkOption {
+	return func(o *forkOptions) {
+		o.ModelOverride = &branch.ModelOverride{ProfileID: profileID, Model: model}
+	}
+}
+
+// The branch owner validates the resolved overrides.
+func forkOptionsFrom(opts []ForkOption) branch.Options {
+	var resolved forkOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&resolved)
+		}
+	}
+	return branch.Options(resolved)
+}
+
+// ErrDivergencePositionOutOfRange indicates a divergenceTurn that names no
+// entry in the parent transcript: less than 1, or beyond the entry count.
+// The hub maps it to appwire.InvalidParams rather than an internal error, so
+// a client can tell "you named a bad item" apart from a hub failure.
+var ErrDivergencePositionOutOfRange = branch.ErrDivergencePositionOutOfRange
+
+// ErrDivergencePositionNotUserInput indicates the entry at divergenceTurn is
+// not a USER_INPUT entry, so no fork can diverge there. Mapped to
+// appwire.InvalidParams for the same reason as ErrDivergencePositionOutOfRange.
+var ErrDivergencePositionNotUserInput = branch.ErrDivergencePositionNotUserInput
+
+// ForkSession creates a new session branched from a parent session at a given divergence turn.
+//
+// divergenceTurn is a 1-based index into the parent's full entry list (all turns, not
+// just USER_INPUT). It copies the first (divergenceTurn-1) entries into a new child
+// transcript, then appends the edited message as a new USER_INPUT turn at position
+// divergenceTurn; the entry it replaces must itself be a USER_INPUT turn. The child gets
+// its own fresh session ID and metadata pointing back to the parent.
+//
+// If parentForkLabel is non-empty, the parent's meta is updated with that label so the
+// parent branch can be identified in session listings.
+func ForkSession(stateDir, parentID string, divergenceTurn int, editedMessage, parentForkLabel string, opts ...ForkOption) (string, error) {
+	return branch.Fork(afero.NewOsFs(), stateDir, parentID, divergenceTurn, editedMessage, parentForkLabel, forkOptionsFrom(opts))
+}
+
+// ForkSessionAtUserTurn creates a new session branched from a parent session at a
+// given divergence turn WITHOUT appending a replacement message (issue #42).
+//
+// divergenceTurn is a 1-based index into the parent's full entry list (all turns,
+// not just USER_INPUT) and must point at a USER_INPUT turn. The child transcript
+// contains only the entries BEFORE that turn, so opening the fork never auto-runs
+// anything: the original text of the diverging user message is returned to the
+// caller, which hands it back to the user for editing and explicit submission.
+//
+// If parentForkLabel is non-empty, the parent's meta is updated with that label so
+// the parent branch can be identified in session listings.
+func ForkSessionAtUserTurn(stateDir, parentID string, divergenceTurn int, parentForkLabel string, opts ...ForkOption) (childID, originalInput string, err error) {
+	return branch.ForkAtUserTurn(afero.NewOsFs(), stateDir, parentID, divergenceTurn, parentForkLabel, forkOptionsFrom(opts))
+}
+
+// ForkOriginalInput returns the user text at a parent session's divergence
+// turn, as ForkSessionAtUserTurn returned it when it made the fork.
+func ForkOriginalInput(stateDir, parentID string, divergenceTurn int) (string, error) {
+	return branch.OriginalInput(stateDir, parentID, divergenceTurn)
 }
