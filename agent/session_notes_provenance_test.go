@@ -51,7 +51,7 @@ func TestSetHumanNoteStoresAndSteers(t *testing.T) {
 	if stored != note {
 		t.Fatalf("stored = %q, want %q", stored, note)
 	}
-	if canonical, _ := s.notes.SnapshotNotes(s.notesHost()); canonical != note {
+	if canonical, _ := testNotesSnapshotNotes(s); canonical != note {
 		t.Fatalf("canonical note = %q, want %q", canonical, note)
 	}
 	payload := nextNotesEvent(t, s, events.EventNotesUpdated)
@@ -221,7 +221,7 @@ func TestSetHumanNoteInterleavedRetryKeepsLatestNote(t *testing.T) {
 	if replayed != "note A" {
 		t.Fatalf("retry A replayed = %q, want recorded %q", replayed, "note A")
 	}
-	current, _ := s.notes.SnapshotNotes(s.notesHost())
+	current, _ := testNotesSnapshotNotes(s)
 	n := len(notesSteeringSnapshot(s))
 	if current != "note B" {
 		t.Fatalf("stored note after retry A = %q, want B to stand", current)
@@ -252,7 +252,7 @@ func TestSetHumanNoteReusedIDWithDifferentInputConflicts(t *testing.T) {
 	if _, err := s.SetHumanNote("outer-1", "different"); !isHumanNoteMismatch(err) {
 		t.Fatalf("reused ID with different input err = %v, want mismatch", err)
 	}
-	current, _ := s.notes.SnapshotNotes(s.notesHost())
+	current, _ := testNotesSnapshotNotes(s)
 	n := len(notesSteeringSnapshot(s))
 	if current != "first" {
 		t.Fatalf("stored note = %q, want %q (conflict must not mutate)", current, "first")

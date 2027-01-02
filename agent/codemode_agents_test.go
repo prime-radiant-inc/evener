@@ -584,7 +584,7 @@ func TestCodeModeAgentsE2E_HubOnlyManagerRefusesAgentsRunIdentically(t *testing.
 	root.rebuildToolDefsCache()
 	root.mu.Unlock()
 
-	if root.hub.OrdinaryAvailable(sessionHubHost{s: root}, "delegate") {
+	if root.hub.OrdinaryAvailable(root.profile.ToolDefinitions(), "delegate") {
 		t.Fatal("fixture error: expected hub-only Manager with ordinary delegate unavailable")
 	}
 
