@@ -29,7 +29,7 @@ func TestAuth_CopilotDevicePollRejectsAFlowForAnotherInstance(t *testing.T) {
 	if !errors.As(err, &wireErr) || wireErr.Code != appwire.CodeInvalidParams {
 		t.Fatalf("DevicePoll(beta) error = %v, want invalid params", err)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 0 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 0 {
 		t.Fatalf("GitHub poll calls = %d, want 0 for a mismatched provider", calls)
 	}
 	if _, err := githubcopilot.LoadAuth(ctrl.stateDir, "alpha"); !errors.Is(err, githubcopilot.ErrAuthNotFound) {

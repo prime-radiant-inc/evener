@@ -65,8 +65,8 @@ func TestCopilotDeviceLoginAccountSwitchDropsTheOldAccountsRoster(t *testing.T) 
 				})
 				ctrl.setCopilotRecordAdopted(instances.adoptCopilotAuthSignature)
 
-				transport.user = `{"id":` + tt.newAccount + `,"login":"octocat","email":"octocat@example.test"}`
-				transport.polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}
+				transport.User = `{"id":` + tt.newAccount + `,"login":"octocat","email":"octocat@example.test"}`
+				transport.Polls = []string{`{"access_token":"github-access-token","token_type":"bearer","scope":"read:user"}`}
 				flowID := startCopilotDeviceFlow(t, ctrl, "work")
 				*now = now.Add(5 * time.Second)
 				resp, err := ctrl.DevicePoll(context.Background(), appwire.AuthDevicePollParams{Provider: "work", FlowID: flowID})

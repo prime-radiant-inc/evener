@@ -129,7 +129,7 @@ func TestCredentialAgreement_HubAgreesWithTheKeyTheChildSends(t *testing.T) {
 				t.Fatalf("the registry resolves a credential = %v (source %q), want %v: %s", got, resolved, tt.wantInjected, tt.why)
 			}
 
-			c := newHubAuthControllerWithStore(dir, store)
+			c := newHubAuthControllerWithOptions(dir, AuthOptions{Store: store})
 			c.stateDir = stateDir
 			c.reg = reg
 

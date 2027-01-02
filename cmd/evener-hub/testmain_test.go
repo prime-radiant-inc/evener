@@ -18,6 +18,7 @@ import (
 
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubtestenv"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -875,9 +876,7 @@ func TestHubDefaultRootsStayInsideTheTestEnvironment(t *testing.T) {
 
 func writeRendezvous(t testing.TB, dir string, e rendezvous.Entry) {
 	t.Helper()
-	if _, err := rendezvous.Write(dir, e); err != nil {
-		t.Fatalf("write rendezvous: %v", err)
-	}
+	hubtest.WriteRendezvous(t, dir, e)
 }
 
 // fakeProber is a hubcore.Prober that reports a fixed session_id/status (or

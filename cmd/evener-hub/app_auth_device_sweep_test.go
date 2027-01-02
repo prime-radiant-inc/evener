@@ -143,14 +143,14 @@ func TestAuth_CopilotDevicePollHonorsNextPollAt(t *testing.T) {
 	if got := poll(); got.State != "pending" {
 		t.Fatalf("poll before NextPollAt = %+v, want pending", got)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 0 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 0 {
 		t.Fatalf("local polls made %d GitHub calls, want 0", calls)
 	}
 	*now = now.Add(time.Second)
 	if got := poll(); got.State != "pending" {
 		t.Fatalf("poll at NextPollAt = %+v, want pending", got)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 1 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 1 {
 		t.Fatalf("poll at NextPollAt made %d GitHub calls, want 1", calls)
 	}
 }
@@ -160,7 +160,7 @@ func TestAuth_CopilotDevicePollHonorsNextPollAt(t *testing.T) {
 // hammering the endpoint at a pace GitHub asked it to leave.
 func TestAuth_CopilotDevicePollSlowDownAdvancesNextPollAt(t *testing.T) {
 	ctrl, transport, now := newCopilotDeviceTestController(t, copilotDeviceInstanceToml)
-	transport.polls = []string{`{"error":"slow_down"}`, `{"error":"authorization_pending"}`}
+	transport.Polls = []string{`{"error":"slow_down"}`, `{"error":"authorization_pending"}`}
 	flowID := startCopilotDeviceFlow(t, ctrl, "work")
 
 	*now = now.Add(5 * time.Second)
@@ -171,14 +171,14 @@ func TestAuth_CopilotDevicePollSlowDownAdvancesNextPollAt(t *testing.T) {
 	if resp, err := ctrl.DevicePoll(context.Background(), appwire.AuthDevicePollParams{Provider: "work", FlowID: flowID}); err != nil || resp.State != "pending" {
 		t.Fatalf("poll inside slow_down's interval = %+v err=%v, want pending", resp, err)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 1 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 1 {
 		t.Fatalf("GitHub calls after slow_down = %d, want 1: the next poll must wait out the returned interval", calls)
 	}
 	*now = now.Add(5 * time.Second)
 	if resp, err := ctrl.DevicePoll(context.Background(), appwire.AuthDevicePollParams{Provider: "work", FlowID: flowID}); err != nil || resp.State != "pending" {
 		t.Fatalf("poll at slow_down's deadline = %+v err=%v, want pending", resp, err)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 2 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 2 {
 		t.Fatalf("GitHub calls at slow_down's deadline = %d, want 2", calls)
 	}
 }

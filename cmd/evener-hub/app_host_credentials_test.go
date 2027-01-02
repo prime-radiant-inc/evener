@@ -978,7 +978,7 @@ func TestHostPushCredentials_ResolvesTheAuthControllersOwnStore(t *testing.T) {
 	stateDir := filepath.Join(root, "state")
 	// The store a nil CredsStore already resolves to: credentials.toml beside
 	// the state root the auth controller keeps its OAuth records under
-	// (newHubAuthControllerWithStore's fallback).
+	// (newHubAuthControllerWithOptions's fallback).
 	credentialsPath := filepath.Join(root, "credentials.toml")
 	store, err := credentials.LoadStore(credentialsPath)
 	if err != nil {

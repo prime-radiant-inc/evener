@@ -60,6 +60,7 @@ type hubInstancesController struct {
 	// reloadFailures and reloadNextRetry pace unchanged failed reloads, guarded by mu.
 	reloadFailures  int
 	reloadNextRetry time.Time
+	now             func() time.Time
 	// beforeCredentialLock, when set, runs after a removal's pre-lock work and
 	// just before it takes auth.credMu. A race test uses it as a barrier: the
 	// test holds the credential lock, waits for this signal, and only then
@@ -144,6 +145,7 @@ type InstancesConfig struct {
 	ProvidersConfigPath           string
 	Auth                          *hubAuthController
 	ProviderAvailabilitySupported func(context.Context) (bool, error)
+	Now                           func() time.Time
 }
 
 func newHubInstancesController(cfg InstancesConfig) *hubInstancesController {
@@ -152,6 +154,7 @@ func newHubInstancesController(cfg InstancesConfig) *hubInstancesController {
 		providersConfigPath:           cfg.ProvidersConfigPath,
 		auth:                          cfg.Auth,
 		providerAvailabilitySupported: cfg.ProviderAvailabilitySupported,
+		now:                           cfg.Now,
 	}
 }
 
@@ -199,11 +202,6 @@ func (c *hubInstancesController) ApplyProvisionedProviders(incoming *registry.La
 	}
 	return outcomes, nil
 }
-
-// observeInstancesController, when set, receives the instances controller the
-// app server builds, for tests that need to arm one of its seams. Nil in
-// production.
-var observeInstancesController func(*hubInstancesController)
 
 func (c *hubInstancesController) read() (*registry.Layer, bool, error) {
 	return registry.ReadConfigFile(c.providersConfigPath)

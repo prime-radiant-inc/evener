@@ -29,7 +29,7 @@ import (
 func newExpiryTestController(t *testing.T) (*hubAuthController, *time.Time) {
 	t.Helper()
 	oaitest.IsolateOpenAIAuth(t)
-	ctrl := newHubAuthController()
+	ctrl := newHubAuthControllerWithOptions("", AuthOptions{})
 	ctrl.stateDir = t.TempDir()
 	attachTestRegistry(t, ctrl)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
@@ -163,7 +163,7 @@ func TestAuth_AbandonedLoginFlowIsSweptWhenANewOneStarts(t *testing.T) {
 // and is dropped.
 func TestAuth_CopilotDeviceCodeExpiresOnItsOwnClock(t *testing.T) {
 	ctrl, transport, now := newCopilotDeviceTestController(t, copilotDeviceInstanceToml)
-	transport.device = `{"device_code":"device-code-1","user_code":"USER-1",` +
+	transport.Device = `{"device_code":"device-code-1","user_code":"USER-1",` +
 		`"verification_uri":"https://github.com/login/device","expires_in":120,"interval":5}`
 	start, err := ctrl.DeviceStart(context.Background(), appwire.AuthDeviceStartParams{Provider: "work"})
 	if err != nil {
@@ -178,7 +178,7 @@ func TestAuth_CopilotDeviceCodeExpiresOnItsOwnClock(t *testing.T) {
 	if err != nil || got.State != "expired" {
 		t.Fatalf("poll after the device code expired = %+v err=%v, want expired", got, err)
 	}
-	if calls := transport.callCount("/login/oauth/access_token"); calls != 0 {
+	if calls := transport.CallCount("/login/oauth/access_token"); calls != 0 {
 		t.Fatalf("GitHub poll calls = %d, want 0: the local expiry check must answer first", calls)
 	}
 	again, err := ctrl.DevicePoll(context.Background(), appwire.AuthDevicePollParams{Provider: "work", FlowID: start.FlowID})

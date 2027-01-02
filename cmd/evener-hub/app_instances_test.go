@@ -96,7 +96,7 @@ func newTestInstancesController(t *testing.T, tomlPath, credsDir, stateDir strin
 	if lookup == nil {
 		lookup = map[string]string{}
 	}
-	auth := newHubAuthControllerWithStore(credsDir, store)
+	auth := newHubAuthControllerWithOptions(credsDir, AuthOptions{Store: store})
 	auth.stateDir = stateDir
 	auth.providersConfigPath = tomlPath
 	loads := 0
@@ -328,7 +328,7 @@ func TestInstances_UnreadableCredentialsStoreRefusesInsteadOfPanicking(t *testin
 	if err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
-	auth := newHubAuthControllerWithStore(stateDir, nil)
+	auth := newHubAuthControllerWithOptions(stateDir, AuthOptions{})
 	auth.stateDir = stateDir
 	auth.providersConfigPath = providersToml
 	auth.reg = newTestRegistry(t, stateDir, providersToml, healthy, nil)
@@ -345,7 +345,7 @@ func TestInstances_UnreadableCredentialsStoreRefusesInsteadOfPanicking(t *testin
 	if err == nil {
 		t.Fatal("Edit renamed an instance with no readable credentials store")
 	}
-	assertWireCode(t, err, appwire.CodeInternalError)
+	hubtest.AssertWireCode(t, err, appwire.CodeInternalError)
 	if !strings.Contains(err.Error(), credsPath) {
 		t.Fatalf("rename refusal = %v, want it to name %s", err, credsPath)
 	}
@@ -354,7 +354,7 @@ func TestInstances_UnreadableCredentialsStoreRefusesInsteadOfPanicking(t *testin
 	if err := ctl.Remove(appwire.InstanceRemoveParams{Name: "work-ant"}); err == nil {
 		t.Fatal("Remove removed an instance with no readable credentials store")
 	} else {
-		assertWireCode(t, err, appwire.CodeInternalError)
+		hubtest.AssertWireCode(t, err, appwire.CodeInternalError)
 	}
 
 	// Neither persisted anything: providers.toml is byte-for-byte what it was,
@@ -6204,5 +6204,86 @@ func TestInstances_CopilotSetupAndSignedInRowShareDestinationIdentity(t *testing
 	}
 	if after.EndpointFingerprint != before.EndpointFingerprint || after.BaseURL != before.BaseURL || after.Auth != before.Auth || after.Surface != before.Surface || after.Base != before.Base || after.ProviderID != before.ProviderID || after.Hidden != before.Hidden {
 		t.Fatalf("destination identity drifted across Copilot sign-in:\nbefore = %+v\nafter  = %+v", *before, after)
+	}
+}
+
+// TestInstancesCreateAnswersWithItsOwnState verifies that Create returns the
+// listing captured under its write lock rather than a later List() a concurrent
+// Edit can slip into. The two destinations differ only in their query string,
+// so the sanitized display URL is identical and the fingerprint distinguishes
+// them.
+func TestInstancesCreateAnswersWithItsOwnState(t *testing.T) {
+	f := newInstancesFixture(t, nil)
+
+	// Pause Create inside its held write lock so the concurrent Edit queues
+	// behind it.
+	armed := atomic.Bool{}
+	loadEntered := make(chan struct{})
+	releaseLoad := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseLoad) }) }
+	baseLoader := testRegistryLoader(f.stateDir, f.tomlPath, f.store, nil)
+	holder := hubcore.NewProviderRegistry(func(extra ...registry.Option) (*registry.Registry, *credentials.Store, error) {
+		if armed.CompareAndSwap(true, false) {
+			close(loadEntered)
+			<-releaseLoad
+		}
+		return baseLoader(extra...)
+	})
+	if err := holder.Reload(); err != nil {
+		t.Fatalf("registry: %v", err)
+	}
+	f.ctl.reg = holder
+	f.ctl.auth.reg = holder
+
+	const (
+		authoredURL = "http://127.0.0.1:9/v1?tenant=authored"
+		racedURL    = "http://127.0.0.1:9/v1?tenant=raced"
+	)
+	type outcome struct {
+		resp appwire.InstanceListResponse
+		err  error
+	}
+	createDone := make(chan outcome, 1)
+	armed.Store(true)
+	go func() {
+		resp, err := f.ctl.Create(appwire.InstanceCreateParams{
+			Name: "work", Base: "anthropic", BaseURL: authoredURL,
+		})
+		createDone <- outcome{resp: resp, err: err}
+	}()
+	testwait.Receive(t, "the create's registry reload", loadEntered)
+
+	// Hold any post-mutation List() until the racing Edit finishes.
+	editFinished := make(chan struct{})
+	f.ctl.beforeList = func() { <-editFinished }
+	editDone := make(chan outcome, 1)
+	go func() {
+		defer close(editFinished)
+		resp, err := f.ctl.Edit(appwire.InstanceEditParams{
+			Name: "work", BaseURL: racedURL,
+		})
+		editDone <- outcome{resp: resp, err: err}
+	}()
+	release()
+
+	created := <-createDone
+	if created.err != nil {
+		t.Fatalf("Create: %v", created.err)
+	}
+	edited := <-editDone
+	if edited.err != nil {
+		t.Fatalf("Edit: %v", edited.err)
+	}
+	createdRow := entry(t, created.resp, "work")
+	editedRow := entry(t, edited.resp, "work")
+	if createdRow.BaseURL != editedRow.BaseURL {
+		t.Fatalf("fixture drift: query-only destinations should show the same sanitized URL, got %q and %q", createdRow.BaseURL, editedRow.BaseURL)
+	}
+	if createdRow.EndpointFingerprint == "" || editedRow.EndpointFingerprint == "" {
+		t.Fatalf("fixture drift: both destinations need fingerprints, got %q and %q", createdRow.EndpointFingerprint, editedRow.EndpointFingerprint)
+	}
+	if createdRow.EndpointFingerprint == editedRow.EndpointFingerprint {
+		t.Fatalf("Create answered with the Edit's destination %q: response was not captured under Create's write lock", createdRow.EndpointFingerprint)
 	}
 }

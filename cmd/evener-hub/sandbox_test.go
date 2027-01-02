@@ -3,9 +3,11 @@ package hub
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/internal/credentials"
 	"primeradiant.com/evener/llm/registry"
 	"primeradiant.com/evener/rendezvous"
@@ -141,13 +144,18 @@ api_key = "sk-sandbox"
 		tb.Fatal(err)
 	}
 	stateRoot := filepath.Join(root, "state")
+	credsStore, err := credentials.LoadStore(filepath.Join(root, "credentials.toml"))
+	if err != nil {
+		tb.Fatal(err)
+	}
 	providerRegistry := hubcore.NewProviderRegistry(func(extra ...registry.Option) (*registry.Registry, *credentials.Store, error) {
 		r, err := registry.Load(append([]registry.Option{
 			registry.WithOffline(true), registry.WithoutCache(),
 			registry.WithConfigPath(providersPath), registry.WithStateRoot(stateRoot),
+			registry.WithCredentials(cmdutil.StoreCredentialSource{Store: credsStore}),
 			registry.WithEnv(func(string) (string, bool) { return "", false }),
 		}, extra...)...)
-		return r, nil, err
+		return r, credsStore, err
 	})
 	if err := providerRegistry.Reload(); err != nil {
 		tb.Fatal(err)
@@ -166,6 +174,8 @@ api_key = "sk-sandbox"
 		StateDir:            filepath.Join(root, "projects"),
 		Registry:            providerRegistry,
 		ProvidersConfigPath: providersPath,
+		CredsStore:          credsStore,
+		AuthHTTPClient:      &http.Client{Transport: sandboxAuthTransport{}},
 		PluginRoot:          filepath.Join(root, "plugins"), // contain the marketplace/plugin store; "" would resolve to the real ~/.config/evener/plugins
 		MCPOAuthStoreRoot:   filepath.Join(root, "mcp-oauth"),
 		Spawner:             spawner,
@@ -237,4 +247,28 @@ func (r *recordingSpawner) Resumes() []hubcore.ResumeRequest {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]hubcore.ResumeRequest(nil), r.resumes...)
+}
+
+// sandboxAuthTransport answers OAuth and device-auth HTTP requests offline so
+// fuzz/sandbox hubs exercise the auth controller without dialing an issuer.
+type sandboxAuthTransport struct{}
+
+func (sandboxAuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	status := http.StatusServiceUnavailable
+	body := `{"error":"sandbox_offline","error_description":"sandbox: auth network disabled"}`
+	switch req.URL.Path {
+	case "/api/accounts/deviceauth/usercode":
+		status = http.StatusOK
+		body = `{"device_auth_id":"fuzz-device","user_code":"FUZZ","interval":"1"}`
+	case "/api/accounts/deviceauth/token":
+		status = http.StatusNotFound
+		body = `{"error":"authorization_pending"}`
+	}
+	return &http.Response{
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
 }

@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -25,10 +26,13 @@ import (
 	"time"
 
 	"primeradiant.com/evener/appwire"
-	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/auth/openai/oaitest"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 // newAuthOriginTestClient stands up a hub of its own - registry and credential
 // store both rooted in this test's temp dirs - and returns a connected,
@@ -38,32 +42,34 @@ import (
 // client's own call.
 func newAuthOriginTestClient(t *testing.T) *appwire.Client {
 	t.Helper()
-	client, _ := newAuthOriginTestHub(t)
+	client, _, _ := newAuthOriginTestHub(t, nil)
 	return client
 }
 
 // newAuthOriginTestHub is newAuthOriginTestClient plus the serving hub's own
-// WebServer, for a test that scripts the auth controller's network boundary.
-func newAuthOriginTestHub(t *testing.T) (*appwire.Client, *WebServer) {
+// WebServer and state root, for tests that script the OAuth HTTP boundary.
+func newAuthOriginTestHub(t *testing.T, authHTTPClient *http.Client) (*appwire.Client, *WebServer, string) {
 	t.Helper()
 	oaitest.IsolateOpenAIAuth(t)
 	dir := t.TempDir()
+	stateDir := t.TempDir()
 	tomlPath := filepath.Join(dir, "providers.toml")
 	writeMinimalProvidersToml(t, tomlPath)
 	credsStore := newTestCredentialsStore(t)
 	hub, web := newHubRPCTestServerWithWeb(t, hubcore.WebConfig{
 		Past:                hubcore.NewPastIndex(""),
-		Registry:            newTestRegistry(t, t.TempDir(), tomlPath, credsStore, nil),
+		Registry:            newTestRegistry(t, stateDir, tomlPath, credsStore, nil),
 		ProvidersConfigPath: tomlPath,
 		HubStateRoot:        dir,
 		CredsStore:          credsStore,
+		AuthHTTPClient:      authHTTPClient,
 	})
 	t.Cleanup(hub.Close)
 	client := dialHubRPC(t, hub)
 	t.Cleanup(func() { client.Close() })
 
 	mustInitializeHubClient(t, client)
-	return client, web
+	return client, web, stateDir
 }
 
 // waitForAuthUpdatedRaw reads notifications until evener/auth/updated arrives
@@ -131,64 +137,22 @@ func TestAuthApiKeySetBroadcastEchoesOriginClientId(t *testing.T) {
 	}
 }
 
-// TestAuthLoginCompleteFailedStatusReadBroadcastsNoData drives
-// evener/auth/loginComplete through the registered handler and the hub's real
-// auth controller, with the token exchange scripted and the auth record
-// unreadable once it is saved: the shape statusAfterWrite produces when its
-// OAuth record write applied but the status read after it failed (Provider
-// named, ActiveSource never actually read), wrapped in hubcore.WriteApplied. The
-// broadcast that follows must be the no-data form - no provider or
-// activeSource key at all - never the fabricated pair of a real provider
-// beside an empty activeSource a naive hubcore.WriteDidApply(err) gate would announce
-// as fact. It sends its own OriginClientId and requires that it is NOT
-// echoed: an id-bearing provider-less broadcast would be indistinguishable
-// from a provider-instance echo, so it could consume an instance mutation's
-// marker and turn that mutation's own echo foreign.
+// TestAuthLoginCompleteFailedStatusReadBroadcastsNoData verifies that when an
+// applied auth write reports a failed post-write status read
+// (hubcore.WriteApplied), the hub broadcasts the no-data form of
+// evener/auth/updated with no provider, activeSource, or originClientId keys.
+// The controller half (LoginComplete wrapping a failed post-save status read
+// with hubcore.WriteApplied) is covered by
+// TestAuth_LoginCompleteWhoseStatusReadFailsIsStillApplied.
 func TestAuthLoginCompleteFailedStatusReadBroadcastsNoData(t *testing.T) {
-	client, web := newAuthOriginTestHub(t)
+	client, web, _ := newAuthOriginTestHub(t, nil)
 
-	ctrl := web.auth
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
-		return authopenai.TokenSet{
-			AccessToken:  "access-token",
-			RefreshToken: "refresh-token",
-			IDToken:      hubAuthTestJWT(t, map[string]any{"email": "oauth@example.com"}),
-			TokenType:    "Bearer",
-			Expiry:       time.Now().Add(time.Hour),
-		}, nil
-	}
-	saved := false
-	realSave, realLoad := ctrl.saveAuth, ctrl.loadAuth
-	ctrl.saveAuth = func(dir, name string, rec authopenai.AuthRecord) error {
-		err := realSave(dir, name, rec)
-		if err == nil {
-			saved = true
-		}
-		return err
-	}
-	ctrl.loadAuth = func(dir, name string) (authopenai.AuthRecord, error) {
-		if saved {
-			return authopenai.AuthRecord{}, errors.New("the auth record could not be read")
-		}
-		return realLoad(dir, name)
-	}
-
-	var start appwire.AuthLoginStartResponse
-	if err := client.Request(context.Background(), appwire.MethodEvenerAuthLoginStart,
-		appwire.AuthLoginStartParams{Provider: "openai-codex"}, &start); err != nil {
-		t.Fatalf("evener/auth/loginStart: %v", err)
-	}
-	state := mustAuthorizeState(t, start.URL)
-
-	var resp appwire.AuthLoginCompleteResponse
-	err := client.Request(context.Background(), appwire.MethodEvenerAuthLoginComplete,
-		appwire.AuthLoginCompleteParams{
-			Provider: "openai-codex", FlowID: start.FlowID, OriginClientId: "tab-a",
-			RedirectURL: "http://localhost:1455/auth/callback?code=auth-code&state=" + url.QueryEscape(state),
-		}, &resp)
-	if err == nil {
-		t.Fatal("evener/auth/loginComplete = nil, want the failed status read reported")
-	}
+	notifyAuthWrite(
+		web.appRPC,
+		hubcore.WriteApplied(errors.New("the auth record could not be read")),
+		appwire.AuthStatusResponse{Provider: "openai-codex"},
+		"tab-a",
+	)
 
 	raw := waitForAuthUpdatedRaw(t, client)
 	if strings.Contains(string(raw), "provider") || strings.Contains(string(raw), "activeSource") {
@@ -206,16 +170,25 @@ func TestAuthLoginCompleteFailedStatusReadBroadcastsNoData(t *testing.T) {
 // write sends, not an empty one that would send every client re-reading a
 // listing nothing changed.
 func TestAuthLoginCompleteRestartBroadcastsNothing(t *testing.T) {
-	client, web := newAuthOriginTestHub(t)
-
-	ctrl := web.auth
-	ctrl.exchangeCode = func(context.Context, *http.Client, authopenai.Config, authopenai.TokenExchangeRequest) (authopenai.TokenSet, error) {
-		if err := os.Remove(filepath.Join(ctrl.stateDir, endpointFingerprintKeyFile)); err != nil {
+	var stateDir string
+	authClient := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/oauth/token" {
+			return nil, errors.New("unexpected OAuth request path: " + req.URL.Path)
+		}
+		if err := os.Remove(filepath.Join(stateDir, endpointFingerprintKeyFile)); err != nil {
 			t.Errorf("remove fingerprint key: %v", err)
 		}
-		unkeyableStateRoot(t, ctrl.stateDir)
-		return authopenai.TokenSet{AccessToken: "access-token", RefreshToken: "refresh-token", TokenType: "Bearer", Expiry: time.Now().Add(time.Hour)}, nil
-	}
+		unkeyableStateRoot(t, stateDir)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Status:     "200 OK",
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"access_token":"access-token","refresh_token":"refresh-token","token_type":"Bearer","expires_in":3600}`)),
+			Request:    req,
+		}, nil
+	})}
+	client, _, resolvedStateDir := newAuthOriginTestHub(t, authClient)
+	stateDir = resolvedStateDir
 
 	var start appwire.AuthLoginStartResponse
 	if err := client.Request(context.Background(), appwire.MethodEvenerAuthLoginStart,
@@ -237,7 +210,7 @@ func TestAuthLoginCompleteRestartBroadcastsNothing(t *testing.T) {
 	}
 
 	// The state root can be keyed again, so a write goes through.
-	if err := os.RemoveAll(filepath.Join(ctrl.stateDir, endpointFingerprintKeyFile)); err != nil {
+	if err := os.RemoveAll(filepath.Join(stateDir, endpointFingerprintKeyFile)); err != nil {
 		t.Fatalf("clear the key obstacle: %v", err)
 	}
 	var status appwire.AuthStatusResponse

@@ -33,19 +33,7 @@ import (
 // derived from the entry by the code under test.
 func residentEntryForTest(t *testing.T, pid int) rendezvous.Entry {
 	t.Helper()
-	sessionID := hubtest.SessionID(t)
-	return rendezvous.Entry{
-		PID:          pid,
-		Protocol:     appwire.ProtocolVersion,
-		Endpoint:     "ws://127.0.0.1:1/rpc",
-		SourceID:     "local",
-		ThreadID:     sessionID,
-		SessionID:    sessionID,
-		WorkspaceRef: "local:" + sessionID,
-		WorkingDir:   t.TempDir(),
-		StateDir:     t.TempDir(),
-		StartedAt:    time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC),
-	}
+	return hubtest.ResidentEntry(t, pid)
 }
 
 func residentLifecycleForTest() *appwire.DaemonLifecycle {

@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/appwire"
 	authopenai "primeradiant.com/evener/auth/openai"
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
+	"primeradiant.com/evener/cmd/evener-hub/internal/hubtest"
 	"primeradiant.com/evener/cmdutil"
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/appserver"
@@ -60,7 +61,7 @@ func TestAuth_UnreadableCredentialsStoreRefusesInsteadOfPanicking(t *testing.T) 
 	if err != nil {
 		t.Fatalf("LoadStore: %v", err)
 	}
-	ctrl := newHubAuthControllerWithStore(stateDir, nil)
+	ctrl := newHubAuthControllerWithOptions(stateDir, AuthOptions{})
 	ctrl.stateDir = stateDir
 	ctrl.providersConfigPath = providersToml
 	ctrl.reg = newTestRegistry(t, stateDir, providersToml, healthy, nil)
@@ -80,7 +81,7 @@ func TestAuth_UnreadableCredentialsStoreRefusesInsteadOfPanicking(t *testing.T) 
 	if err == nil {
 		t.Fatal("ApiKeySet landed a key with no readable credentials store")
 	}
-	assertWireCode(t, err, appwire.CodeInternalError)
+	hubtest.AssertWireCode(t, err, appwire.CodeInternalError)
 	if !strings.Contains(err.Error(), credsPath) {
 		t.Fatalf("refusal = %v, want it to name %s", err, credsPath)
 	}
@@ -90,12 +91,12 @@ func TestAuth_UnreadableCredentialsStoreRefusesInsteadOfPanicking(t *testing.T) 
 	if _, err := ctrl.ApiKeyClear(appwire.AuthApiKeyClearParams{Provider: "work-ant"}); err == nil {
 		t.Fatal("ApiKeyClear reported success with no readable credentials store")
 	} else {
-		assertWireCode(t, err, appwire.CodeInternalError)
+		hubtest.AssertWireCode(t, err, appwire.CodeInternalError)
 	}
 	if _, err := ctrl.Logout(appwire.AuthLogoutParams{Provider: "work-ant"}); err == nil {
 		t.Fatal("Logout reported success with no readable credentials store")
 	} else {
-		assertWireCode(t, err, appwire.CodeInternalError)
+		hubtest.AssertWireCode(t, err, appwire.CodeInternalError)
 	}
 }
 
@@ -207,7 +208,7 @@ func newCredentialProbeControllerAt(t *testing.T, client credentialProbeClient, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newHubAuthControllerWithStore(t.TempDir(), store)
+	c := newHubAuthControllerWithOptions(t.TempDir(), AuthOptions{Store: store})
 	c.stateDir = stateDir
 	c.reg = newProbeRegistry(t, stateDir, store, env, instances)
 	c.credentialTestLoader = func(string, bool) (credentialProbeClient, error) { return client, nil }
@@ -706,7 +707,7 @@ func TestAuthTestCredentialsAcceptsStoredOAuthForCodexInstance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := newHubAuthControllerWithStore(stateDir, store)
+	c := newHubAuthControllerWithOptions(stateDir, AuthOptions{Store: store})
 	c.stateDir = stateDir
 	c.reg = newProbeRegistry(t, stateDir, store, nil, map[string]registry.Provider{
 		"openai-work": {Base: "openai-codex"},

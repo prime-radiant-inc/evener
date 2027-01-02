@@ -858,7 +858,7 @@ func TestInstances_AppliedMarkerBelongsToTheCallThatWrote(t *testing.T) {
 // every other client's provider list stale.
 func TestAuth_LoginCompleteWhoseStatusReadFailsIsStillApplied(t *testing.T) {
 	oaitest.IsolateOpenAIAuth(t)
-	ctrl := newHubAuthController()
+	ctrl := newHubAuthControllerWithOptions("", AuthOptions{})
 	ctrl.stateDir = t.TempDir()
 	attachTestRegistry(t, ctrl)
 	ctrl.cfg = authopenai.Config{IssuerBaseURL: "https://auth.example.test"}
