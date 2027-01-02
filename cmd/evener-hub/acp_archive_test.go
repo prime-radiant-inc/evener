@@ -453,19 +453,20 @@ func checkACPOwnerPolicy(t *testing.T, path string, archived bool) {
 	}
 	hub, web := newHubRPCTestServerWithWeb(t, cfg)
 	defer hub.Close()
-	if path == "start" {
+	switch path {
+	case "start":
 		client := dialHubRPCInitialized(t, hub)
 		var response appwire.ThreadStartResponse
 		if err := client.Request(t.Context(), appwire.MethodThreadStart, appwire.ThreadStartParams{Harness: "fixture", CWD: acpTestHost(t)}, &response); err != nil {
 			t.Fatal(err)
 		}
-	} else if path == "fresh" {
+	case "fresh":
 		client := dialHubRPCInitialized(t, hub)
 		var response appwire.ThreadResumeResponse
 		if err := client.Request(t.Context(), appwire.MethodThreadResume, appwire.ThreadResumeParams{Ref: localAppRef(id)}, &response); err != nil {
 			t.Fatal(err)
 		}
-	} else {
+	default:
 		claim, _ := cfg.ResumeLocks.ClaimPendingLaunch(id, resumeRendezvousTimeout)
 		claim.HandOff()
 		claim.Settle(entry, nil)
