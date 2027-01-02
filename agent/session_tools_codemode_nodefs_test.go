@@ -1415,7 +1415,7 @@ func TestCodeFSOpPostToolHookStopFencesLaterFsOps(t *testing.T) {
 	if code := fsErrCode(t, host, codemodewire.FSCallPayload{Op: "readFile", Path: "seed.txt", Encoding: "utf8"}); code != "EACCES" {
 		t.Fatalf("fs op after the stop code = %q, want the entry fence EACCES", code)
 	}
-	if _, err := sess.codeMode.ExecRunCode(context.Background(), map[string]any{"code": "return 1"}); err == nil {
+	if _, err := sess.codeMode.ExecRunCode(context.Background(), "", map[string]any{"code": "return 1"}); err == nil {
 		t.Fatal("execRunCode after PostToolUse stop succeeded, want fenced error")
 	}
 	sess.Close()

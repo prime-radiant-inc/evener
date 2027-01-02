@@ -77,10 +77,10 @@ func (h *bridgeHost) outerCtx() context.Context {
 // checkCellFence enforces post-tool hook stops (when checkHookStop is true),
 // session-close / outer-turn cancellation, and per-call context cancellation.
 func (h *bridgeHost) checkCellFence(ctx context.Context, checkHookStop bool) (hookStopped bool, cancelErr error) {
-	if checkHookStop && h.rt.host.IsToolHookStopped() {
+	if checkHookStop && h.rt.host.State().ToolHookStopped {
 		return true, nil
 	}
-	if err := h.rt.host.AbortIfClosing(h.outerCtx()); err != nil {
+	if err := h.rt.host.AdmitExecution(h.outerCtx(), false); err != nil {
 		return false, err
 	}
 	if ctx != nil && ctx.Err() != nil {
@@ -97,9 +97,8 @@ func (h *bridgeHost) EnqueueTool(name string) any {
 	if h == nil || h.rt == nil || h.rt.host == nil || h.scheduler == nil {
 		return nil
 	}
-	canonical := h.rt.host.CanonicalToolName(name)
-	registered, ok := h.rt.host.LookupTool(canonical)
-	if !ok || IsForbiddenTool(canonical, h.rt.host.ResultToolName()) {
+	canonical, registered, ok := h.rt.host.LookupTool(name)
+	if !ok || IsForbiddenTool(canonical, h.rt.deps.ResultToolName) {
 		return nil
 	}
 	return h.scheduler.Enqueue(registered.ReadOnly)
@@ -160,7 +159,7 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 	if err := checkFences(); err != nil {
 		return nil, err
 	}
-	if _, ok := r.host.LookupTool("read_transcript"); !ok {
+	if _, _, ok := r.host.LookupTool("read_transcript"); !ok {
 		return nil, &ArtifactHostError{Code: CodeErrRejected, Message: "read_transcript is not authorized in this session"}
 	}
 	if ticket != nil {
@@ -178,7 +177,7 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 	if err := checkFences(); err != nil {
 		return nil, err
 	}
-	if err := r.host.AdmitToolExecution(h.outerCtx()); err != nil {
+	if err := r.host.AdmitExecution(h.outerCtx(), true); err != nil {
 		return nil, &ArtifactHostError{Code: CodeErrCanceled, Message: err.Error()}
 	}
 
@@ -195,12 +194,12 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 		req.Pattern = "(?i)" + req.Pattern
 		req.IgnoreCase = false
 	}
-	dispatchCtx := r.host.NestedDispatchContext(ctx, NestedCallContext{
+	meta := NestedCallContext{
 		OuterTurnCtx: h.outerTurnCtx,
 		OuterCallID:  h.outerCallID,
 		InnerCallID:  innerCallID,
 		CellID:       h.cellID,
-	})
+	}
 	var preResolved *ResultEntry
 	var backingRef string
 	var resolveErr error
@@ -211,9 +210,9 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 	hookArgs, initialHookRef := req.ReadTranscriptHookInput(preResolved, backingRef)
 	rawArgs, _ := json.Marshal(hookArgs)
 	call := llm.ToolCallData{ID: innerCallID, Name: "read_transcript", Type: "function", Arguments: rawArgs}
-	if early, changed := r.host.RunPreToolHooks(dispatchCtx, &call, toolexec.PrepareResult{Call: call}); early != nil {
+	if early, updated := r.host.RunPreToolHooks(ctx, meta, &call, toolexec.PrepareResult{Call: call}); early != nil {
 		return nil, &ArtifactHostError{Code: CodeErrRejected, Message: early.Output}
-	} else if changed {
+	} else if len(updated) > 0 {
 		if resolveErr != nil {
 			return nil, &ArtifactHostError{Code: CodeErrValidation, Message: "invalid_request: PreToolUse updatedInput cannot rewrite an unresolved selector"}
 		}
@@ -236,7 +235,7 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 	}
 	ref := req.Ref
 
-	r.host.EmitCodeCallActivity(events.CodeCallActivityData{
+	r.EmitActivity(events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
 		InnerCallID: innerCallID,
 		CellID:      h.cellID,
@@ -247,9 +246,10 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 		Status:      "started",
 	})
 
-	startTime := r.host.Clock().Now()
+	state := r.host.State()
+	startTime := state.Clock.Now()
 	val, opErr := r.execArtifactReadOp(ctx, ref, req, preResolved, backingRef)
-	durMS := max(r.host.Clock().Now().Sub(startTime).Milliseconds(), 0)
+	durMS := max(state.Clock.Now().Sub(startTime).Milliseconds(), 0)
 
 	var encodedOut string
 	if opErr == nil {
@@ -259,7 +259,7 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 	}
 	var hostErr *ArtifactHostError
 	isValidationErr := errors.As(opErr, &hostErr) && hostErr.Code == CodeErrValidation
-	if !isValidationErr && r.host.HasPostToolHooks() {
+	if !isValidationErr && state.HasPostToolHooks {
 		execRes := tool.ExecResult{
 			ToolName:   "read_transcript",
 			CallID:     innerCallID,
@@ -275,7 +275,7 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 			execRes.FullOutput = encodedOut
 		}
 
-		earlyPost, hookStopped, hookStopReason := r.host.RunPostToolHooksWithStatus(dispatchCtx, call, execRes)
+		earlyPost, hookStopped, hookStopReason := r.host.RunPostToolHooks(ctx, meta, call, execRes)
 		if hookStopped && req.OnHookStop != nil {
 			req.OnHookStop(hookStopReason)
 		}
@@ -290,7 +290,7 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 		endStatus = "error"
 		endErr = opErr.Error()
 	}
-	r.host.EmitCodeCallActivity(events.CodeCallActivityData{
+	r.EmitActivity(events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
 		InnerCallID: innerCallID,
 		CellID:      h.cellID,
@@ -302,7 +302,7 @@ func (h *bridgeHost) ArtifactOp(ctx context.Context, req BridgeArtifactRequest) 
 		DurationMS:  durMS,
 		Error:       endErr,
 	})
-	r.host.NotifyNestedToolWatch("read_transcript", innerCallID, call.Arguments, encodedOut, endErr, nil)
+	r.notifyToolWatch("read_transcript", innerCallID, call.Arguments, encodedOut, endErr, nil)
 
 	if opErr != nil {
 		return nil, opErr
@@ -601,7 +601,7 @@ func (r *Runtime) execArtifactReadOp(ctx context.Context, ref string, req Bridge
 	if err := ctx.Err(); err != nil {
 		return nil, &ArtifactHostError{Code: CodeErrCanceled, Message: err.Error()}
 	}
-	deps := r.host.TranscriptSources()
+	deps := r.transcriptSources()
 	effectiveRef := ""
 	switch {
 	case preResolved != nil && backingRef != "":
@@ -721,7 +721,7 @@ func (h *bridgeHost) LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeL
 	if intent == "" {
 		intent = "llm.query"
 	}
-	r.host.EmitCodeCallActivity(events.CodeCallActivityData{
+	r.EmitActivity(events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
 		InnerCallID: req.QueryID,
 		CellID:      h.cellID,
@@ -737,7 +737,7 @@ func (h *bridgeHost) LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeL
 		maxRepairs = 0
 	}
 
-	res := r.host.CompleteSingleShot(ctx, singlecall.Request{
+	res := r.completeSingleShot(ctx, singlecall.Request{
 		Prompt:           req.Prompt,
 		System:           req.System,
 		Model:            req.Model,
@@ -768,7 +768,7 @@ func (h *bridgeHost) LLMQuery(ctx context.Context, req BridgeLLMRequest) BridgeL
 		endStatus = "error"
 		endErr = out.Err.Error()
 	}
-	r.host.EmitCodeCallActivity(events.CodeCallActivityData{
+	r.EmitActivity(events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
 		InnerCallID: req.QueryID,
 		CellID:      h.cellID,
@@ -832,7 +832,7 @@ func (h *bridgeHost) AgentStop(ctx context.Context, id string) (any, error) {
 }
 
 func (h *bridgeHost) OnPhase(phase string, _ int64) {
-	h.rt.host.EmitCodeCallActivity(events.CodeCallActivityData{
+	h.rt.EmitActivity(events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
 		CellID:      h.cellID,
 		Kind:        "phase",
@@ -844,7 +844,7 @@ func (h *bridgeHost) OnPhase(phase string, _ int64) {
 }
 
 func (h *bridgeHost) OnLog(message, phase string) {
-	h.rt.host.EmitCodeCallActivity(events.CodeCallActivityData{
+	h.rt.EmitActivity(events.CodeCallActivityData{
 		OuterCallID: h.outerCallID,
 		CellID:      h.cellID,
 		Kind:        "log",
@@ -855,10 +855,10 @@ func (h *bridgeHost) OnLog(message, phase string) {
 }
 
 func (h *bridgeHost) RetainArtifact(data []byte) (string, error) {
-	if h.rt == nil || h.rt.host == nil {
+	if h.rt == nil || h.rt.deps.Artifacts == nil {
 		return "", errors.New("artifact store unavailable")
 	}
-	return h.rt.host.PutArtifactBytes(data)
+	return h.rt.putArtifactBytes(data)
 }
 
 // PrepareOuterToolResult builds and retains the bounded-ring entry for one
@@ -868,12 +868,12 @@ func (r *Runtime) PrepareOuterToolResult(call llm.ToolCallData, originalArgs jso
 	if r == nil || r.host == nil || call.ID == "" {
 		return ResultEntry{}, false
 	}
-	if _, ok := r.host.LookupTool("run_code"); !ok {
+	if _, _, ok := r.host.LookupTool("run_code"); !ok {
 		return ResultEntry{}, false
 	}
 	entry, retainOutput, record := BuildResultEntry(
 		call,
-		toolcatalog.CanonicalName(call.Name, r.host.ToolNameMap()),
+		toolcatalog.CanonicalName(call.Name, r.host.State().ToolNameMap),
 		originalArgs,
 		res,
 		artifactRef,
@@ -882,7 +882,7 @@ func (r *Runtime) PrepareOuterToolResult(call llm.ToolCallData, originalArgs jso
 		return ResultEntry{}, false
 	}
 	if retainOutput != "" {
-		ref, err := r.host.PutArtifact(retainOutput)
+		ref, err := r.putArtifactBytes([]byte(retainOutput))
 		if err != nil || ref == "" {
 			return ResultEntry{}, false
 		}
@@ -896,8 +896,8 @@ func (r *Runtime) LastOuterToolResult(toolFilter string) (ResultEntry, bool) {
 	if r == nil || r.host == nil {
 		return ResultEntry{}, false
 	}
-	toolFilter = wirenames.Canonical(toolcatalog.CanonicalName(toolFilter, r.host.ToolNameMap()))
-	resultTool := r.host.ResultToolName()
+	toolFilter = wirenames.Canonical(toolcatalog.CanonicalName(toolFilter, r.host.State().ToolNameMap))
+	resultTool := r.deps.ResultToolName
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.outerToolResultHistory.Last(toolFilter, resultTool)
@@ -1157,9 +1157,9 @@ func buildFSHookCall(callID, class, pathKey, path, newPath string, content *stri
 	return llm.ToolCallData{ID: callID, Name: class, Type: "function", Arguments: rawArgs}
 }
 
-func (r *Runtime) runFSPreHook(ctx context.Context, callID, class, op, pathKey, path string, content *string) (string, bool, llm.ToolCallData, error) {
+func (r *Runtime) runFSPreHook(ctx context.Context, meta NestedCallContext, callID, class, op, pathKey, path string, content *string) (string, bool, llm.ToolCallData, error) {
 	hookCall := buildFSHookCall(callID, class, pathKey, path, "", content)
-	early, updatedInput := r.host.RunPreToolHooksWithUpdated(ctx, &hookCall, toolexec.PrepareResult{Call: hookCall})
+	early, updatedInput := r.host.RunPreToolHooks(ctx, meta, &hookCall, toolexec.PrepareResult{Call: hookCall})
 	if early != nil {
 		return "", false, hookCall, FSCodeErr("EACCES", early.Output)
 	}
@@ -1235,7 +1235,7 @@ func (h *bridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 		return nil, err
 	}
 	if class != "" {
-		if _, ok := r.host.LookupTool(class); !ok {
+		if _, _, ok := r.host.LookupTool(class); !ok {
 			return nil, FSCodeErr("EACCES", class+" is not authorized in this session, so fs."+payload.Op+" is unavailable")
 		}
 	}
@@ -1270,7 +1270,7 @@ func (h *bridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 		return nil, err
 	}
 	if class != "" {
-		if err := r.host.AdmitToolExecution(h.outerCtx()); err != nil {
+		if err := r.host.AdmitExecution(h.outerCtx(), true); err != nil {
 			return nil, FSCodeErr("ECANCELED", err.Error())
 		}
 	}
@@ -1279,18 +1279,19 @@ func (h *bridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 	if innerCallID == "" {
 		innerCallID = "code-" + ulid.Make().String()
 	}
-	dispatchCtx := r.host.NestedDispatchContext(ctx, NestedCallContext{
+	meta := NestedCallContext{
 		OuterTurnCtx: h.outerTurnCtx,
 		OuterCallID:  h.outerCallID,
 		InnerCallID:  innerCallID,
 		CellID:       h.cellID,
-	})
+	}
 
-	hasPostHooks := class != "" && r.host.HasPostToolHooks()
+	state := r.host.State()
+	hasPostHooks := class != "" && state.HasPostToolHooks
 	var call llm.ToolCallData
 	if class != "" {
 		var preErr error
-		call, path, payload.NewPath, preErr = h.runFSOpPreToolHooks(dispatchCtx, innerCallID, class, payload, isWriteContent, &writePrep, hasPostHooks)
+		call, path, payload.NewPath, preErr = h.runFSOpPreToolHooks(ctx, meta, innerCallID, class, payload, isWriteContent, &writePrep, state.HasPreToolHooks, hasPostHooks)
 		if preErr != nil {
 			return nil, preErr
 		}
@@ -1314,12 +1315,12 @@ func (h *bridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 			Intent:      intent,
 			Status:      "started",
 		}
-		r.host.EmitCodeCallActivity(activity)
+		r.EmitActivity(activity)
 	}
 
-	startTime := r.host.Clock().Now()
-	rawVal, opErr := r.execFSOp(ctx, payload, path, writePrep)
-	durMS := max(r.host.Clock().Now().Sub(startTime).Milliseconds(), 0)
+	startTime := state.Clock.Now()
+	rawVal, opErr := r.execFSOp(ctx, state.Env, payload, path, writePrep)
+	durMS := max(state.Clock.Now().Sub(startTime).Milliseconds(), 0)
 
 	fsErr, hasFSErr := errors.AsType[*FSHostError](opErr)
 	isValidationErr := hasFSErr && fsErr.Code == "EINVAL"
@@ -1331,7 +1332,7 @@ func (h *bridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 			outStr := string(rawVal)
 			execRes.Output, execRes.FullOutput = outStr, outStr
 		}
-		earlyPost, hookStopped, hookStopReason := r.host.RunPostToolHooksWithStatus(dispatchCtx, call, execRes)
+		earlyPost, hookStopped, hookStopReason := r.host.RunPostToolHooks(ctx, meta, call, execRes)
 		if hookStopped && req.OnHookStop != nil {
 			req.OnHookStop(hookStopReason)
 		}
@@ -1348,7 +1349,7 @@ func (h *bridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 			activity.Status = "error"
 			activity.Error = opErr.Error()
 		}
-		r.host.EmitCodeCallActivity(activity)
+		r.EmitActivity(activity)
 	}
 	if opErr != nil {
 		return nil, opErr
@@ -1365,8 +1366,7 @@ func (h *bridgeHost) FSOp(ctx context.Context, req BridgeFSRequest) (any, error)
 // apply) is refused with EACCES rather than silently dropped. When no
 // PreToolUse hook is registered it skips hook dispatch and only builds the
 // ToolCallData when a post-tool hook needs it.
-func (h *bridgeHost) runFSOpPreToolHooks(ctx context.Context, innerCallID, class string, req codemodewire.FSCallPayload, isWriteContent bool, writePrep *preparedFSWrite, needCallForPost bool) (llm.ToolCallData, string, string, error) {
-	hasPre := h.rt.host.HasPreToolHooks()
+func (h *bridgeHost) runFSOpPreToolHooks(ctx context.Context, meta NestedCallContext, innerCallID, class string, req codemodewire.FSCallPayload, isWriteContent bool, writePrep *preparedFSWrite, hasPre, needCallForPost bool) (llm.ToolCallData, string, string, error) {
 	if !hasPre && !needCallForPost {
 		return llm.ToolCallData{}, req.Path, req.NewPath, nil
 	}
@@ -1384,7 +1384,7 @@ func (h *bridgeHost) runFSOpPreToolHooks(ctx context.Context, innerCallID, class
 		call := buildFSHookCall(innerCallID, class, pathKey, req.Path, req.NewPath, contentPtr)
 		return call, req.Path, req.NewPath, nil
 	}
-	path, contentUpdated, call, err := h.rt.runFSPreHook(ctx, innerCallID, class, req.Op, pathKey, req.Path, contentPtr)
+	path, contentUpdated, call, err := h.rt.runFSPreHook(ctx, meta, innerCallID, class, req.Op, pathKey, req.Path, contentPtr)
 	if err != nil {
 		return call, "", "", err
 	}
@@ -1393,7 +1393,9 @@ func (h *bridgeHost) runFSOpPreToolHooks(ctx context.Context, innerCallID, class
 	}
 	newPath := req.NewPath
 	if req.Op == "rename" {
-		newPath, _, _, err = h.rt.runFSPreHook(ctx, innerCallID+"-dst", class, req.Op, "file_path", req.NewPath, nil)
+		dstMeta := meta
+		dstMeta.InnerCallID = innerCallID + "-dst"
+		newPath, _, _, err = h.rt.runFSPreHook(ctx, dstMeta, dstMeta.InnerCallID, class, req.Op, "file_path", req.NewPath, nil)
 		if err != nil {
 			return call, "", "", err
 		}
@@ -1412,21 +1414,21 @@ func (r *Runtime) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 	switch req.Op {
 	case "writeFile", "appendFile":
 		if wp.appendMode {
-			existed, wasRead := env.FileExists(path), r.host.WasFileRead(env, path)
+			existed, wasRead := env.FileExists(path), r.wasFileRead(env, path)
 			if existed && !wasRead {
-				warn = r.host.ReadBeforeWriteWarningMsg()
+				warn = r.deps.ReadBeforeWriteWarningMsg
 			}
 			if err = nm.AppendNodeFile(path, wp.bytes, wp.perm, wp.explicitPerm, wp.exclusive); err == nil {
 				if !existed || wasRead {
-					r.host.TrackFileChange(path, false)
+					r.trackFileChange(path, false)
 				} else {
-					r.host.ClearSubtreeReadState(env, path)
+					r.clearSubtreeReadState(env, path)
 				}
 			}
 		} else {
-			warn = r.host.ReadBeforeWriteWarning(env, path)
+			warn = r.readBeforeWriteWarning(env, path)
 			if err = nm.WriteNodeFile(path, wp.bytes, wp.perm, wp.explicitPerm, wp.exclusive); err == nil {
-				r.host.TrackFileChange(path, false)
+				r.trackFileChange(path, false)
 			}
 		}
 	case "mkdir":
@@ -1438,16 +1440,16 @@ func (r *Runtime) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 			err = nm.RmNode(path, req.Recursive, req.Force)
 		}
 		if err == nil {
-			r.host.ClearSubtreeReadState(env, path)
+			r.clearSubtreeReadState(env, path)
 		}
 	case "rename":
-		warn = r.host.ReadBeforeWriteWarning(env, req.NewPath)
-		wasSrcRead := r.host.WasFileRead(env, path)
+		warn = r.readBeforeWriteWarning(env, req.NewPath)
+		wasSrcRead := r.wasFileRead(env, path)
 		if err = nm.RenameNode(path, req.NewPath); err == nil {
-			r.host.ClearSubtreeReadState(env, path)
-			r.host.ClearSubtreeReadState(env, req.NewPath)
+			r.clearSubtreeReadState(env, path)
+			r.clearSubtreeReadState(env, req.NewPath)
 			if wasSrcRead {
-				r.host.TrackFileChange(req.NewPath, false)
+				r.trackFileChange(req.NewPath, false)
 			}
 		}
 	}
@@ -1463,8 +1465,7 @@ func (r *Runtime) execFSWriteOp(env execenv.ExecutionEnvironment, req codemodewi
 // execFSOp performs req's filesystem operation on the session's current
 // environment, tracking reads on the read-before-write guard, and returns the
 // pre-encoded JSON result payload.
-func (r *Runtime) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, path string, writePrep preparedFSWrite) (json.RawMessage, error) {
-	env := r.host.CurrentEnv()
+func (r *Runtime) execFSOp(ctx context.Context, env execenv.ExecutionEnvironment, req codemodewire.FSCallPayload, path string, writePrep preparedFSWrite) (json.RawMessage, error) {
 	if env == nil {
 		return nil, FSCodeErr("EACCES", "execution environment unavailable for fs."+req.Op)
 	}
@@ -1477,7 +1478,7 @@ func (r *Runtime) execFSOp(ctx context.Context, req codemodewire.FSCallPayload, 
 		return nil, err
 	}
 	if req.Op == "readFile" {
-		r.host.TrackReadFile(path)
+		r.trackReadFile(path)
 	}
 	return encoded, nil
 }
