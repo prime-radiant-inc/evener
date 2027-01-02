@@ -98,7 +98,6 @@ type Transition struct {
 	CurrentPath    string
 	CurrentManaged bool
 	ClearRestore   bool
-	AfterEnter     bool
 }
 
 // ResumeOutcome captures pre-init resume re-entry state so Session can install
@@ -511,10 +510,12 @@ func (r Runtime) Enter(path string, managed bool) error {
 		RestoreEnv:     snap.ActiveEnv,
 		CurrentPath:    path,
 		CurrentManaged: managed,
-		AfterEnter:     true,
 	}
 	if err := r.host.ApplyTransition(t); err != nil {
 		return err
+	}
+	if hook := r.deps.Seams.EnterWorktreeAfterSwap; hook != nil {
+		hook()
 	}
 	return nil
 }

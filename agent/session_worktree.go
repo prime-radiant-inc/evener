@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -113,18 +114,9 @@ func (h worktreeHost) Snapshot() worktree.OccupancySnapshot {
 }
 
 func (h worktreeHost) ApplyTransition(t worktree.Transition) error {
-	record := func() {
+	return h.s.swapEnvAndRefresh(t.Next, func() {
 		h.s.worktree.ApplyTransition(t)
-	}
-	if err := h.s.swapEnvAndRefresh(t.Next, record); err != nil {
-		return err
-	}
-	if t.AfterEnter {
-		if hook := h.s.cfg.testOnly.enterWorktreeAfterSwap; hook != nil {
-			hook()
-		}
-	}
-	return nil
+	})
 }
 
 func (h worktreeHost) SetGitVersionOK() {
@@ -214,9 +206,11 @@ func (s *Session) worktreeAnchorGone() error {
 	return s.worktreeRuntime().AnchorGone()
 }
 
+var errEmptyProjectIdentity = errors.New("resolve managed worktree state: project identity is empty")
+
 func (s *Session) worktreeRecordsRootForProject(stateDir string, project identifier.Project) (string, error) {
 	if project.ID == "" || project.CanonicalPath == "" {
-		return "", worktreeRecordsEmptyProjectErr()
+		return "", errEmptyProjectIdentity
 	}
 	if stateDir != "" {
 		return filepath.Join(stateDir, "worktrees"), nil
@@ -227,16 +221,6 @@ func (s *Session) worktreeRecordsRootForProject(stateDir string, project identif
 	}
 	return filepath.Join(projectDir, "worktrees"), nil
 }
-
-func worktreeRecordsEmptyProjectErr() error {
-	return errEmptyProjectIdentity
-}
-
-var errEmptyProjectIdentity = errLiteral("resolve managed worktree state: project identity is empty")
-
-type errLiteral string
-
-func (e errLiteral) Error() string { return string(e) }
 
 func (s *Session) enterWorktree(path string, managed bool) error {
 	return s.worktreeRuntime().Enter(path, managed)
