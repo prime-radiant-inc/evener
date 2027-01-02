@@ -56,7 +56,7 @@ results without the caller's custom fields or decision enum. Even
 the default name warrants a check. Its advertisement can still use
 the profile parameters while its handler uses the fallback.
 
-Keep [result registration](../../agent/session_tools_communicate.go)
+Keep [result registration](../../agent/session_tool_registry.go)
 last among intrinsic tools so it can check what the session already owns.
 
 - Validate the [name](../../llm/tool_validation.go) at registration.

@@ -2,13 +2,17 @@ package admission
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/tool/askargs"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -756,5 +760,89 @@ func TestRestoreFromCommunicateHistoryNeverAwaitsAnAsk(t *testing.T) {
 				t.Fatalf("created ask state: pending=%#v isAskRound=%v", pending, isAskRound)
 			}
 		})
+	}
+}
+
+type fakeAskHost struct {
+	beginErr   error
+	abortErr   error
+	hasPartner bool
+	released   bool
+	recorded   []recordedAskCall
+}
+
+type recordedAskCall struct {
+	parsed   []AskQuestion
+	argsJSON []byte
+}
+
+func (f *fakeAskHost) BeginRetirementMutation(string) (func(), error) {
+	if f.beginErr != nil {
+		return nil, f.beginErr
+	}
+	return func() { f.released = true }, nil
+}
+
+func (f *fakeAskHost) Abort(context.Context) error { return f.abortErr }
+func (f *fakeAskHost) HasHumanPartner() bool       { return f.hasPartner }
+func (f *fakeAskHost) RecordPendingAsk(_ context.Context, parsed []AskQuestion, argsJSON []byte) {
+	f.recorded = append(f.recorded, recordedAskCall{parsed: parsed, argsJSON: append([]byte(nil), argsJSON...)})
+}
+
+func registerAndExecAsk(t *testing.T, host *fakeAskHost, args map[string]any) tool.ExecResult {
+	t.Helper()
+	reg := tool.NewRegistry()
+	if err := RegisterAskTool(reg, func(r *tool.Registry, rt tool.RegisteredTool) error { return r.Register(rt) }, host, tool.DefaultResultToolName, false); err != nil {
+		t.Fatalf("RegisterAskTool: %v", err)
+	}
+	return reg.ExecuteCall(context.Background(), nil, agenttest.AskUserCall("c1", args))
+}
+
+func TestRegisterAskTool_AbortError(t *testing.T) {
+	t.Parallel()
+	host := &fakeAskHost{abortErr: errors.New("closing"), hasPartner: true}
+	res := registerAndExecAsk(t, host, agenttest.AskUserArgsValid())
+	if !res.IsError {
+		t.Fatalf("expected abort error, got result=%+v", res)
+	}
+	if !host.released {
+		t.Fatal("expected retirement mutation release on abort error")
+	}
+	if len(host.recorded) != 0 {
+		t.Fatalf("recorded pending ask despite abort error: %+v", host.recorded)
+	}
+}
+
+func TestRegisterAskTool_NonInteractive(t *testing.T) {
+	t.Parallel()
+	host := &fakeAskHost{hasPartner: false}
+	res := registerAndExecAsk(t, host, agenttest.AskUserArgsValid())
+	if !res.IsError {
+		t.Fatal("expected unavailable error for non-interactive session")
+	}
+	if !host.released {
+		t.Fatal("expected retirement mutation release on unavailable error")
+	}
+	if len(host.recorded) != 0 {
+		t.Fatalf("recorded pending ask without human partner: %+v", host.recorded)
+	}
+}
+
+func TestAskUserAcceptsItsOwnErrorExample(t *testing.T) {
+	t.Parallel()
+	var example map[string]any
+	if err := json.Unmarshal([]byte(askargs.MinimalExampleQuestionsArray()), &example); err != nil {
+		t.Fatalf("example is not a JSON object: %v", err)
+	}
+	host := &fakeAskHost{hasPartner: true}
+	res := registerAndExecAsk(t, host, example)
+	if res.IsError {
+		t.Fatalf("ask_user rejected its own example: %+v", res)
+	}
+	if !host.released {
+		t.Fatal("expected retirement mutation release after recording")
+	}
+	if len(host.recorded) != 1 || len(host.recorded[0].parsed) == 0 {
+		t.Fatalf("expected one recorded call, got %+v", host.recorded)
 	}
 }
