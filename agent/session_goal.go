@@ -29,97 +29,43 @@ func (s *Session) goalHost() sessionGoalHost {
 	return sessionGoalHost{s: s}
 }
 
-func (h sessionGoalHost) Lock()          { h.s.mu.Lock() }
-func (h sessionGoalHost) Unlock()        { h.s.mu.Unlock() }
-func (h sessionGoalHost) Now() time.Time { return h.s.sclock().Now() }
-func (h sessionGoalHost) BeginRetirementMutation() (func(), error) {
-	return h.s.beginRetirementMutation("autonomous")
+func (s *Session) goalDeps() goal.Deps {
+	return goal.Deps{
+		Now:                       func() time.Time { return s.sclock().Now() },
+		BeforeInterventionPublish: s.cfg.testOnly.beforeGoalInterventionPublish,
+	}
 }
-func (h sessionGoalHost) KickFuncLocked() func(string) { return h.s.kickFunc }
-func (h sessionGoalHost) WiredLocked() bool            { return h.s.kickFunc != nil && h.s.notifyFunc != nil }
-func (h sessionGoalHost) PendingAskLocked() bool       { return h.s.questions.HasQuestions() }
-func (h sessionGoalHost) WaitingOnHumanLocked() bool   { return h.s.questions.HasPendingAskOrAnswer() }
-func (h sessionGoalHost) SteeringParkedLocked() bool {
-	return h.s.inbox.SteeringParkedNow(h.s.questions.HasQuestions())
-}
-func (h sessionGoalHost) QuietBoundaryLocked() bool          { return h.s.quietBoundaryLocked() }
-func (h sessionGoalHost) ReportPromptWarning(warning string) { h.s.reportPromptRenderFailure(warning) }
-func (h sessionGoalHost) Emit(data events.EventData)         { h.s.emit(data) }
-func (h sessionGoalHost) AutoSave()                          { h.s.maybeAutoSave() }
-func (h sessionGoalHost) HasWakePendingDependents() bool     { return h.s.hasWakePendingDependents() }
-func (h sessionGoalHost) HasRunnableUserInput() bool         { return h.s.hasRunnableUserInput() }
-func (h sessionGoalHost) HasInlineDrainableTerminalCompletion() bool {
-	return h.s.hasInlineDrainableTerminalCompletion()
-}
-func (h sessionGoalHost) TakeContinuationRunSignals() (bool, bool) {
-	return h.s.takeContinuationRunSignals()
-}
+
+func (h sessionGoalHost) Emit(data events.EventData) { h.s.emit(data) }
+
 func (h sessionGoalHost) AppendSteering(text string) {
 	h.s.appendTurn(schema.TurnSteering, llm.User(text))
 }
-func (h sessionGoalHost) AwaitingAnswer() bool { return h.s.AwaitingAnswer() }
-func (h sessionGoalHost) IsUserInterrupt(ctx context.Context, err error) bool {
-	_, isUserInterrupt := interruptDrainConfig(ctx, err)
-	return isUserInterrupt
-}
-func (h sessionGoalHost) IsRootShutdown(ctx context.Context, err error) bool {
-	return goalRootShutdown(ctx, err)
-}
-func (h sessionGoalHost) BeforeInterventionPublish() {
-	if hook := h.s.cfg.testOnly.beforeGoalInterventionPublish; hook != nil {
-		hook()
-	}
+
+func (h sessionGoalHost) HasWakePendingDependents() bool {
+	return h.s.hasWakePendingDependents()
 }
 
-func (h sessionGoalHost) ClearAwaitingAnswerLocked() {
-	if h.s.questions.ClearAwaitingAnswerIfNoQuestions() {
-		h.s.syncIdleBlockedLocked()
-		if h.s.state == SessionAwaiting {
-			h.s.setStateIfOpenLocked(SessionIdle)
-		}
-	}
+func (h sessionGoalHost) HasRunnableUserInput() bool {
+	return h.s.hasRunnableUserInput()
 }
 
-func (h sessionGoalHost) RefreshPromptCachesLocked() string {
-	if h.s.reg == nil {
-		return ""
-	}
-	h.s.rebuildToolDefsCache()
-	promptWarning, _ := h.s.refreshSystemPromptCache(h.s.env)
-	return promptWarning
+func (h sessionGoalHost) HasInlineDrainableTerminalCompletion() bool {
+	return h.s.hasInlineDrainableTerminalCompletion()
 }
 
-func (h sessionGoalHost) RecordGoalEndedNotice(snap goal.Snapshot) {
-	h.s.recordNotice(schema.NoticeInfo{
-		Kind:      schema.NoticeGoalEnded,
-		GoalEnded: &schema.GoalEndedNotice{Status: string(snap.Status), Reason: snap.StopReason, Iterations: snap.Iterations},
-	})
-}
-
-func (h sessionGoalHost) SyncHoldTimer(active bool, epoch uint64) {
-	if epoch != 0 {
-		h.s.jobManager.syncGoalHold(active, epoch)
-	}
-}
-
-func (h sessionGoalHost) ProgressEvalReady() error {
+func (h sessionGoalHost) PrepareProgressEval() (goal.ProgressEvalInput, error) {
 	if h.s.auxLLM == nil {
-		return errors.New("goal progress evaluator: cheap caller unavailable")
+		return goal.ProgressEvalInput{}, errors.New("goal progress evaluator: cheap caller unavailable")
 	}
 	if h.s.currentProfile() == nil {
-		return errors.New("goal progress evaluator: profile unavailable")
+		return goal.ProgressEvalInput{}, errors.New("goal progress evaluator: profile unavailable")
 	}
-	return nil
-}
-
-func (h sessionGoalHost) ProgressHistoryTail() []schema.Turn {
 	h.s.mu.Lock()
 	hist := goal.ProgressHistoryTail(h.s.history)
 	h.s.mu.Unlock()
-	return h.s.hydration.HydrateTurnsBestEffort(h.s.TranscriptPath(), h.s.stateDir, hist)
-}
+	hydrated := h.s.hydration.HydrateTurnsBestEffort(h.s.TranscriptPath(), h.s.stateDir, hist)
 
-func (h sessionGoalHost) ProgressRuntimeSnapshot() goal.ProgressRuntime {
 	var rt goal.ProgressRuntime
 	if h.s.jobManager != nil {
 		shells := h.s.jobManager.runningBackgroundShells()
@@ -137,7 +83,7 @@ func (h sessionGoalHost) ProgressRuntimeSnapshot() goal.ProgressRuntime {
 	if h.s.delegateController != nil {
 		rt.RunningDelegates = h.s.delegateController.wakePendingDelegateCountFor(h.s, 0)
 	}
-	return rt
+	return goal.ProgressEvalInput{History: hydrated, Runtime: rt}, nil
 }
 
 func (h sessionGoalHost) CompleteProgressEval(ctx context.Context, req llm.Request) (string, error) {
@@ -164,12 +110,86 @@ func (s *Session) SetKickFunc(f func(prompt string)) {
 // SetGoal sets the session's objective and starts (or arms) the goal loop.
 func (s *Session) SetGoal(ctx context.Context, objective string) (started bool, err error) {
 	_ = ctx
-	return s.goal.SetGoal(s.goalHost(), objective)
+	release, admissionErr := s.beginRetirementMutation("autonomous")
+	if admissionErr != nil {
+		return false, admissionErr
+	}
+	defer release()
+	objective, err = goal.ValidateObjective(objective)
+	if err != nil {
+		return false, err
+	}
+	s.goal.Lock()
+	s.mu.Lock()
+	inTurn, hold := s.goal.SetLocked(objective, s.sclock().Now())
+	kick := s.kickFunc
+	pendingAsk := s.questions.HasQuestions()
+	if s.questions.ClearAwaitingAnswerIfNoQuestions() {
+		s.syncIdleBlockedLocked()
+		if s.state == SessionAwaiting {
+			s.setStateIfOpenLocked(SessionIdle)
+		}
+	}
+	promptWarning := s.refreshGoalPromptCachesLocked()
+	s.mu.Unlock()
+	s.reportPromptRenderFailure(promptWarning)
+	s.goal.EmitCurrentState(s.goalHost())
+	s.goal.Unlock()
+	s.syncGoalHoldTimer(hold)
+	s.maybeAutoSave()
+
+	if inTurn || kick == nil || pendingAsk {
+		return false, nil
+	}
+	kick(goal.Render(objective))
+	return true, nil
 }
 
 // ClearGoal removes the session's goal.
 func (s *Session) ClearGoal() error {
-	return s.goal.ClearGoal(s.goalHost())
+	release, err := s.beginRetirementMutation("autonomous")
+	if err != nil {
+		return err
+	}
+	defer release()
+	s.goal.Lock()
+	s.mu.Lock()
+	hold := s.goal.ClearLocked()
+	promptWarning := s.refreshGoalPromptCachesLocked()
+	s.mu.Unlock()
+	s.reportPromptRenderFailure(promptWarning)
+	s.goal.EmitCurrentState(s.goalHost())
+	s.goal.Unlock()
+	s.syncGoalHoldTimer(hold)
+	s.maybeAutoSave()
+	return nil
+}
+
+func (s *Session) refreshGoalPromptCachesLocked() string {
+	if s.reg == nil {
+		return ""
+	}
+	s.rebuildToolDefsCache()
+	promptWarning, _ := s.refreshSystemPromptCache(s.env)
+	return promptWarning
+}
+
+func (s *Session) syncGoalHoldTimer(hold goal.HoldTimerUpdate) {
+	if hold.Epoch != 0 {
+		s.jobManager.syncGoalHold(hold.Active, hold.Epoch)
+	}
+}
+
+func (s *Session) recordGoalEnded(snap goal.Snapshot) {
+	s.recordNotice(schema.NoticeInfo{
+		Kind:      schema.NoticeGoalEnded,
+		GoalEnded: &schema.GoalEndedNotice{Status: string(snap.Status), Reason: snap.StopReason, Iterations: snap.Iterations},
+	})
+	s.emit(events.GoalEndedData{
+		Status:     string(snap.Status),
+		Reason:     snap.StopReason,
+		Iterations: snap.Iterations,
+	})
 }
 
 // GoalStatus reports the session's current /goal lifecycle state.
@@ -227,6 +247,10 @@ func (s *Session) takeGoalHandoff() goal.Handoff {
 func (s *Session) takeContinuationRunSignals() (stoodDown, loopDetected bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.takeContinuationRunSignalsLocked()
+}
+
+func (s *Session) takeContinuationRunSignalsLocked() (stoodDown, loopDetected bool) {
 	stoodDown = s.contStoodDown
 	s.contStoodDown = false
 	if s.contLoopTracked {
@@ -270,43 +294,189 @@ func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState,
 }
 
 func (s *Session) evaluateDueGoalProgressAtContinuationStart(ctx context.Context, fallbackInput string, goalOrigin bool) (string, bool, error) {
-	return s.goal.EvaluateDueProgressAtContinuationStart(ctx, s.goalHost(), fallbackInput, goalOrigin)
+	evalState, due := s.getOrCreateGoalStore().DueEvaluation()
+	s.mu.Lock()
+	s.goal.MarkDriveLocked(goalOrigin, due, fallbackInput, evalState)
+	wired := s.kickFunc != nil && s.notifyFunc != nil
+	s.mu.Unlock()
+
+	eff, err := s.goal.EvaluateDueProgressAtContinuationStart(ctx, s.goalDeps(), s.goalHost(), goal.DueProgressInput{
+		EvalState:     evalState,
+		Due:           due,
+		FallbackInput: fallbackInput,
+		Wired:         wired,
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if eff.WaitCheckGeneration != 0 {
+		s.goal.Lock()
+		waitEval, waitOK := s.getOrCreateGoalStore().EvaluationSnapshot()
+		sameGoal := waitOK && waitEval.Generation == eff.WaitCheckGeneration
+		if sameGoal {
+			s.mu.Lock()
+			s.goal.SetDependentsHeldLocked(true)
+			s.mu.Unlock()
+		}
+		s.goal.Unlock()
+		if sameGoal {
+			s.maybeAutoSave()
+			return "", false, nil
+		}
+		if waitOK {
+			if s.hasRunnableUserInput() {
+				return "", false, nil
+			}
+			return fallbackInput, true, nil
+		}
+		return "", false, nil
+	}
+	if eff.Ended != nil {
+		s.recordGoalEnded(*eff.Ended)
+	}
+	if eff.AutoSave {
+		s.maybeAutoSave()
+	}
+	return eff.Input, eff.Proceed, nil
 }
 
 func (s *Session) armGoalContinuation(progressed, wasContinuation bool) (string, bool) {
-	return s.goal.ArmContinuation(s.goalHost(), progressed, wasContinuation)
+	var hold goal.WakeHold
+	if s.goal.IsActive() {
+		s.mu.Lock()
+		quietYield := s.quietBoundaryLocked()
+		wired := s.kickFunc != nil && s.notifyFunc != nil
+		s.mu.Unlock()
+		if wired {
+			if when := goal.HoldOnWake(wasContinuation, progressed, quietYield); when != goal.NoHold && s.hasWakePendingDependents() {
+				hold = when
+			}
+		}
+	}
+	s.mu.Lock()
+	admittedID := s.goal.TakeContIdentityLocked()
+	stoodDown, loopDetected := s.takeContinuationRunSignalsLocked()
+	s.mu.Unlock()
+
+	s.goal.Lock()
+	s.mu.Lock()
+	dependentsHeld := s.goal.DependentsHeldLocked()
+	s.mu.Unlock()
+	eff := s.goal.ArmContinuationLocked(s.goalHost(), goal.ArmContinuationInput{
+		Progressed:      progressed,
+		WasContinuation: wasContinuation,
+		Hold:            hold,
+		AdmittedID:      admittedID,
+		StoodDown:       stoodDown,
+		LoopDetected:    loopDetected,
+		DependentsHeld:  dependentsHeld,
+		Now:             s.sclock().Now(),
+	})
+	if eff.MarkHeld {
+		s.mu.Lock()
+		s.goal.SetDependentsHeldLocked(true)
+		s.mu.Unlock()
+	}
+	s.goal.Unlock()
+
+	if eff.Ended != nil {
+		s.recordGoalEnded(*eff.Ended)
+	}
+	if eff.AutoSave {
+		s.maybeAutoSave()
+	}
+	return eff.Prompt, eff.Continue
 }
 
 func (s *Session) recordExternalGoalProgress() {
-	s.goal.RecordExternalProgress(s.goalHost())
+	if s.goal.RecordExternalProgress(s.goalHost(), s.sclock().Now()) {
+		s.maybeAutoSave()
+	}
 }
 
 func (s *Session) clearGoalDependentsHoldOnAdmission() {
-	s.goal.ClearDependentsHold(s.goalHost())
+	s.mu.Lock()
+	hold := s.goal.ClearDependentsHoldLocked()
+	s.mu.Unlock()
+	s.syncGoalHoldTimer(hold)
 }
 
 func (s *Session) holdGoalForQuietYield() bool {
-	return s.goal.HoldForQuietYield(s.goalHost())
+	if !s.goal.IsActive() {
+		return false
+	}
+	s.mu.Lock()
+	canHold := s.quietBoundaryLocked() && s.kickFunc != nil && s.notifyFunc != nil
+	s.mu.Unlock()
+	if !canHold || !s.hasWakePendingDependents() {
+		return false
+	}
+	s.goal.Lock()
+	active := s.goal.IsActive()
+	if active {
+		s.mu.Lock()
+		s.goal.SetDependentsHeldLocked(true)
+		s.mu.Unlock()
+	}
+	s.goal.Unlock()
+	return active
 }
 
 func (s *Session) reportGoalEnded() {
-	s.goal.ReportEnded(s.goalHost())
+	if snap, ok := s.goal.TakeTerminalReport(); ok {
+		s.recordGoalEnded(snap)
+	}
 }
 
 func (s *Session) settleGoalOnIdle() bool {
-	return s.goal.SettleOnIdle(s.goalHost())
+	s.mu.Lock()
+	probe := s.goal.DependentsHoldActiveLocked()
+	s.mu.Unlock()
+	wakePending := probe && s.hasWakePendingDependents()
+
+	s.mu.Lock()
+	kick := s.kickFunc
+	eff := s.goal.SettleOnIdleLocked(goal.IdleSettleInput{
+		KickAvailable:  kick != nil,
+		WaitingOnHuman: s.questions.HasPendingAskOrAnswer(),
+		SteeringParked: s.inbox.SteeringParkedNow(s.questions.HasQuestions()),
+		WakePending:    wakePending,
+	})
+	s.mu.Unlock()
+	s.syncGoalHoldTimer(eff.Hold)
+	if eff.Prompt != "" {
+		kick(eff.Prompt)
+		return true
+	}
+	return false
 }
 
 func (s *Session) terminateGoalOnError(ctx context.Context, err error) {
-	s.goal.TerminateOnError(ctx, s.goalHost(), err)
+	_, isUserInterrupt := interruptDrainConfig(ctx, err)
+	eff := s.goal.TerminateOnError(s.goalHost(), goal.TerminateInput{
+		Err:            err,
+		UserInterrupt:  isUserInterrupt,
+		RootShutdown:   goalRootShutdown(ctx, err),
+		AwaitingAnswer: s.AwaitingAnswer(),
+		Now:            s.sclock().Now(),
+	})
+	if eff.SteeringText != "" {
+		s.appendTurn(schema.TurnSteering, llm.User(eff.SteeringText))
+	}
+	if eff.Ended != nil {
+		s.recordGoalEnded(*eff.Ended)
+	}
+	if eff.AutoSave {
+		s.maybeAutoSave()
+	}
 }
 
 func (s *Session) setGoalTerminal(status goal.Status, reason string) (goal.Snapshot, bool) {
-	return s.goal.SetTerminal(s.goalHost(), status, reason)
+	return s.goal.SetTerminal(s.goalHost(), status, reason, s.sclock().Now())
 }
 
 func (s *Session) transitionGoalTerminal(status goal.Status, reason string) (goal.Snapshot, goal.SetTerminalResult) {
-	return s.goal.TransitionTerminal(s.goalHost(), status, reason)
+	return s.goal.TransitionTerminal(s.goalHost(), status, reason, s.sclock().Now())
 }
 
 // goalRootShutdown reports whether err is a cancellation that came from the
