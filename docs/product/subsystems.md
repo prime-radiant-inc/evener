@@ -634,7 +634,7 @@ uncommitted changes and initialized submodules. The session supplies the Git
 runner and orders the checks for each operation.
 
 S12 binds the [job manager](../../agent/jobs.go) to its session before
-publishing it. The manager captures [watch snapshots](../../agent/watch_projection.go).
+publishing it. The manager captures [watch snapshots](../../agent/watch_config.go).
 The [job registry](../../agent/internal/supervision/job/registry.go) uses the
 manager lock to let concurrent callers share one finish attempt through delivery.
 It [records the finish](../../agent/internal/supervision/job/journal.go) outside
@@ -655,7 +655,7 @@ snapshots. The [watch ledger](../../agent/internal/supervision/watch/pending.go)
 rejects stale sends and plans replacements under the manager lock. The previous
 frame stays published until the manager records the replacement in the journal.
 
-The [delegate controller](../../agent/delegate_tree_watch.go) ends matching
+The [delegate controller](../../agent/watch_runtime.go) ends matching
 when the watched run ends. The source journal retains pending frames or, for
 a silent watch that promises one, a single end notice. The notice follows any
 ordinary result for the same receiver. [Recovery](../internals/job-control.md#restart-behavior)
