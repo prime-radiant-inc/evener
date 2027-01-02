@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,14 +18,21 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
+	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/execsupport/shellquote"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -2415,5 +2424,912 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 	}
 	if !slices.Equal([]string{first.JobStatus, second.JobStatus, terminal.JobStatus}, []string{"running", "running", "terminal"}) {
 		t.Fatalf("dishonest retained status transition: %q -> %q -> %q", first.JobStatus, second.JobStatus, terminal.JobStatus)
+	}
+}
+
+func TestSessionPreToolUseUpdatedInputNormalizesRetainedDefaultsAtExecution(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newSession(t, withConfig(SessionConfig{
+		StateDir:         stateDir,
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	jobID := identifier.MustNewJobID(sess.ID())
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	hookClient := llm.NewClient()
+	hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant(`{"hookSpecificOutput":{"updatedInput":{"range":"","expand_turn":"0","format":"","output_match":"","context_lines":"0"}}}`)}
+	}})
+	runner := hooks.NewRunner(hookClient, "gpt-5.2")
+	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "read_transcript", Type: "prompt", Prompt: "supply defaults"})
+	sess.hookRunner = runner
+	repairedCh := drainRepairedEvents(sess)
+
+	result := execReadTranscriptThroughSession(t, sess, "hook-updated-defaults", map[string]any{"transcript_ref": "job:" + jobID})
+	if result.IsError {
+		t.Fatalf("hook-updated default read failed: %s", result.Output)
+	}
+	if strings.Contains(result.FullOutput, `"output_match"`) || strings.Contains(result.FullOutput, `"search_complete"`) {
+		t.Fatalf("hook-updated defaults selected search instead of default view: %s", result.FullOutput)
+	}
+	if repaired := closeAndDrainRepairedEvents(sess, repairedCh); len(repaired) != 0 {
+		t.Fatalf("execution-boundary normalization emitted repair telemetry: %+v", repaired)
+	}
+}
+
+func TestSessionRetainedReadNormalizationTelemetrySurvivesFinalSchemaFailure(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newSession(t, withConfig(SessionConfig{
+		StateDir:         stateDir,
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	jobID := identifier.MustNewJobID(sess.ID())
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	eventsCh := make(chan retainedReadEventCapture, 1)
+	go func() {
+		var captured retainedReadEventCapture
+		for event := range sess.Events() {
+			switch data := event.Data.(type) {
+			case events.ToolCallRepairedData:
+				captured.repaired = append(captured.repaired, data)
+			case events.ToolCallStartData:
+				if data.CallID == "normalized-then-invalid" {
+					captured.startArgs = data.ArgumentsJSON
+				}
+			}
+		}
+		eventsCh <- captured
+	}()
+
+	result := execReadTranscriptThroughSession(t, sess, "normalized-then-invalid", map[string]any{
+		"transcript_ref": "job:" + jobID,
+		"output_match":   "",
+		"context_lines":  float64(0),
+		"offset_bytes":   float64(-1),
+	})
+	if !result.IsError {
+		t.Fatalf("invalid offset read succeeded: %#v", result)
+	}
+	if !strings.Contains(result.Output, "offset_bytes") {
+		t.Fatalf("final schema failure = %q, want remaining offset_bytes error", result.Output)
+	}
+	sess.Close()
+	captured := <-eventsCh
+	assertReadRepairTelemetry(t, captured.repaired, "normalized-then-invalid", "output_match", "context_lines")
+	var startArgs map[string]any
+	if err := json.Unmarshal([]byte(captured.startArgs), &startArgs); err != nil {
+		t.Fatalf("unmarshal normalized start args %q: %v", captured.startArgs, err)
+	}
+	// The start event carries the model's original argument bytes (before
+	// normalization) so live display matches reload, which uses
+	// SentArguments() = the original valid-JSON bytes. The normalization
+	// itself is still recorded via ToolCallRepaired (asserted above).
+	for _, field := range []string{"output_match", "context_lines"} {
+		if _, present := startArgs[field]; !present {
+			t.Fatalf("start arguments missing original field %q: %#v", field, startArgs)
+		}
+	}
+	if got := startArgs["offset_bytes"]; got != float64(-1) {
+		t.Fatalf("start arguments offset_bytes = %#v, want -1", got)
+	}
+}
+
+func TestSessionSecondPassRetainedNormalizationTelemetryAppliesFinalArgs(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newSession(t, withConfig(SessionConfig{
+		StateDir:         stateDir,
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	jobID := identifier.MustNewJobID(sess.ID())
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	eventsCh := make(chan retainedReadEventCapture, 1)
+	go func() {
+		var captured retainedReadEventCapture
+		for event := range sess.Events() {
+			switch data := event.Data.(type) {
+			case events.ToolCallRepairedData:
+				captured.repaired = append(captured.repaired, data)
+			case events.ToolCallStartData:
+				if data.CallID == "second-pass-normalized-then-invalid" {
+					captured.startArgs = data.ArgumentsJSON
+				}
+			}
+		}
+		eventsCh <- captured
+	}()
+
+	result := execReadTranscriptThroughSession(t, sess, "second-pass-normalized-then-invalid", map[string]any{
+		"transcript_ref": "job:" + jobID,
+		"expand_turn":    "0",
+		"offset_bytes":   float64(-1),
+	})
+	if !result.IsError {
+		t.Fatalf("invalid offset read succeeded: %#v", result)
+	}
+	if !strings.Contains(result.Output, "offset_bytes") {
+		t.Fatalf("final schema failure = %q, want remaining offset_bytes error", result.Output)
+	}
+	sess.Close()
+	captured := <-eventsCh
+	assertReadRepairTelemetry(t, captured.repaired, "second-pass-normalized-then-invalid", "expand_turn")
+	var startArgs map[string]any
+	if err := json.Unmarshal([]byte(captured.startArgs), &startArgs); err != nil {
+		t.Fatalf("unmarshal normalized start args %q: %v", captured.startArgs, err)
+	}
+	// The start event carries the model's original argument bytes (before
+	// normalization) so live display matches reload. The normalization is
+	// still recorded via ToolCallRepaired (asserted above).
+	if _, present := startArgs["expand_turn"]; !present {
+		t.Fatalf("start arguments missing original expand_turn: %#v", startArgs)
+	}
+	if got := startArgs["offset_bytes"]; got != float64(-1) {
+		t.Fatalf("start arguments offset_bytes = %#v, want -1", got)
+	}
+}
+
+type retainedReadEventCapture struct {
+	repaired  []events.ToolCallRepairedData
+	startArgs string
+}
+
+func TestSessionExecToolRepairsMaterializedRetainedReadDefaults(t *testing.T) {
+	t.Parallel()
+	t.Run("job defaults reach the registered executor", func(t *testing.T) {
+		stateDir := t.TempDir()
+		sess := newSession(t, withConfig(SessionConfig{
+			StateDir:         stateDir,
+			MaxSubagentDepth: 1,
+			testOnly: testConfig{
+				skipGitSnapshot:     true,
+				minimalSystemPrompt: true,
+				noSyncJobStore:      true,
+			},
+		}))
+		jobID := identifier.MustNewJobID(sess.ID())
+		jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
+		repairedCh := drainRepairedEvents(sess)
+
+		result := execReadTranscriptThroughSession(t, sess, "job-defaults", map[string]any{
+			"transcript_ref": "job:" + jobID,
+			"range":          "",
+			"expand_turn":    float64(0),
+			"format":         "markdown",
+			"output_match":   "",
+			"context_lines":  float64(0),
+		})
+		if result.IsError {
+			t.Fatalf("registered job read failed: %s", result.Output)
+		}
+		nullableResult := execReadTranscriptThroughSession(t, sess, "job-null-defaults", map[string]any{
+			"transcript_ref": "job:" + jobID,
+			"range":          nil,
+			"expand_turn":    nil,
+			"format":         nil,
+		})
+		if nullableResult.IsError {
+			t.Fatalf("registered nullable job read failed: %s", nullableResult.Output)
+		}
+		repaired := closeAndDrainRepairedEvents(sess, repairedCh)
+		assertReadRepairTelemetry(t, repaired, "job-defaults", "range", "expand_turn", "format", "output_match", "context_lines")
+		assertReadRepairTelemetry(t, repaired, "job-null-defaults", "range", "expand_turn", "format")
+	})
+
+	t.Run("artifact defaults reach the registered executor while format remains explicit", func(t *testing.T) {
+		sess := newArtifactTestRoot(t)
+		ref, err := sess.artifactStore.Put([]byte("ready\n"))
+		if err != nil {
+			t.Fatalf("put artifact: %v", err)
+		}
+		repairedCh := drainRepairedEvents(sess)
+		result := execReadTranscriptThroughSession(t, sess, "artifact-defaults", map[string]any{
+			"transcript_ref": ref,
+			"range":          nil,
+			"expand_turn":    nil,
+			"output_match":   "",
+			"context_lines":  float64(0),
+		})
+		if result.IsError {
+			t.Fatalf("registered artifact read failed: %s", result.Output)
+		}
+		formatResult := execReadTranscriptThroughSession(t, sess, "artifact-null-format", map[string]any{"transcript_ref": ref, "format": nil})
+		if !formatResult.IsError || !strings.Contains(formatResult.Output, "format is not supported for artifact") {
+			t.Fatalf("artifact explicit null format = %#v, want artifact format rejection", formatResult)
+		}
+		assertReadRepairTelemetry(t, closeAndDrainRepairedEvents(sess, repairedCh), "artifact-defaults", "range", "expand_turn", "output_match", "context_lines")
+	})
+}
+
+// TestSessionExecToolTreatsNullSessionOptionsAsAbsent covers #4085: a model
+// that sends an optional field as null on a session ref means to leave it out,
+// so the read must return what the omitted call returns.
+func TestSessionExecToolTreatsNullSessionOptionsAsAbsent(t *testing.T) {
+	t.Parallel()
+	sess := newSession(t, withConfig(SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 1,
+		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	}))
+	omitted := execReadTranscriptThroughSession(t, sess, "session-omitted", map[string]any{"transcript_ref": "current"})
+	if omitted.IsError {
+		t.Fatalf("omitted session read failed: %s", omitted.Output)
+	}
+	for _, field := range []string{"format", "range", "expand_turn", "output_match", "context_lines"} {
+		result := execReadTranscriptThroughSession(t, sess, "session-null-"+field, map[string]any{"transcript_ref": "current", field: nil})
+		if result.IsError {
+			t.Errorf("session %s=null failed: %s", field, result.Output)
+			continue
+		}
+		if got, want := firstJSONValue(t, result.Output), firstJSONValue(t, omitted.Output); !reflect.DeepEqual(got, want) {
+			t.Errorf("session %s=null changed result:\nomitted=%#v\nnull=%#v", field, want, got)
+		}
+	}
+}
+
+// firstJSONValue decodes the read result itself. The repeat breaker appends a
+// nudge after the JSON once the same result comes back twice in a row.
+func firstJSONValue(t *testing.T, output string) any {
+	t.Helper()
+	var value any
+	if err := json.NewDecoder(strings.NewReader(output)).Decode(&value); err != nil {
+		t.Fatalf("decode read result: %v\n%s", err, output)
+	}
+	return value
+}
+
+func TestSessionExecToolNormalizesCoercedRetainedReadDefaults(t *testing.T) {
+	t.Parallel()
+	t.Run("job", func(t *testing.T) {
+		stateDir := t.TempDir()
+		sess := newSession(t, withConfig(SessionConfig{
+			StateDir:         stateDir,
+			MaxSubagentDepth: 1,
+			testOnly: testConfig{
+				skipGitSnapshot:     true,
+				minimalSystemPrompt: true,
+				noSyncJobStore:      true,
+			},
+		}))
+		jobID := identifier.MustNewJobID(sess.ID())
+		jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", job.MaxOutputRetentionBytes, true, int64(len("ready\n")), nil)
+		ref := "job:" + jobID
+		repairedCh := drainRepairedEvents(sess)
+
+		defaults := execReadTranscriptThroughSession(t, sess, "job-string-zeros", map[string]any{"transcript_ref": ref, "expand_turn": "0", "output_match": "", "context_lines": "0"})
+		if defaults.IsError {
+			t.Fatalf("stringified job defaults failed: %s", defaults.Output)
+		}
+		search := execReadTranscriptThroughSession(t, sess, "job-string-search-context", map[string]any{"transcript_ref": ref, "output_match": "ready", "context_lines": "1"})
+		if search.IsError {
+			t.Fatalf("stringified job search context failed: %s", search.Output)
+		}
+		nullContext := execReadTranscriptThroughSession(t, sess, "job-null-search-context", map[string]any{"transcript_ref": ref, "output_match": "ready", "context_lines": nil})
+		if nullContext.IsError {
+			t.Fatalf("null job search context failed: %s", nullContext.Output)
+		}
+		nullOutputMatch := execReadTranscriptThroughSession(t, sess, "job-null-output-match", map[string]any{"transcript_ref": ref, "output_match": nil})
+		if nullOutputMatch.IsError {
+			t.Fatalf("null job output match failed: %s", nullOutputMatch.Output)
+		}
+		meaningful := execReadTranscriptThroughSession(t, sess, "job-string-nonzero-expand", map[string]any{"transcript_ref": ref, "expand_turn": "1"})
+		if !meaningful.IsError {
+			t.Fatal("nonzero job expand_turn succeeded")
+		}
+		repaired := closeAndDrainRepairedEvents(sess, repairedCh)
+		assertReadRepairChanges(t, repaired, "job-string-zeros", "coerce_type:expand_turn:", "coerce_type:context_lines:", "normalize_default:output_match:", "normalize_default:expand_turn:", "normalize_default:context_lines:")
+		assertReadRepairChanges(t, repaired, "job-null-search-context", "normalize_default:context_lines:")
+		assertReadRepairChanges(t, repaired, "job-null-output-match", "normalize_default:output_match:")
+	})
+
+	t.Run("artifact", func(t *testing.T) {
+		sess := newArtifactTestRoot(t)
+		ref, err := sess.artifactStore.Put([]byte("ready\n"))
+		if err != nil {
+			t.Fatalf("put artifact: %v", err)
+		}
+		repairedCh := drainRepairedEvents(sess)
+
+		defaults := execReadTranscriptThroughSession(t, sess, "artifact-string-zeros", map[string]any{"transcript_ref": ref, "expand_turn": "0", "output_match": "", "context_lines": "0"})
+		if defaults.IsError {
+			t.Fatalf("stringified artifact defaults failed: %s", defaults.Output)
+		}
+		search := execReadTranscriptThroughSession(t, sess, "artifact-string-search-context", map[string]any{"transcript_ref": ref, "output_match": "ready", "context_lines": "1"})
+		if search.IsError {
+			t.Fatalf("stringified artifact search context failed: %s", search.Output)
+		}
+		nullContext := execReadTranscriptThroughSession(t, sess, "artifact-null-search-context", map[string]any{"transcript_ref": ref, "output_match": "ready", "context_lines": nil})
+		if nullContext.IsError {
+			t.Fatalf("null artifact search context failed: %s", nullContext.Output)
+		}
+		nullOutputMatch := execReadTranscriptThroughSession(t, sess, "artifact-null-output-match", map[string]any{"transcript_ref": ref, "output_match": nil})
+		if nullOutputMatch.IsError {
+			t.Fatalf("null artifact output match failed: %s", nullOutputMatch.Output)
+		}
+		meaningful := execReadTranscriptThroughSession(t, sess, "artifact-string-nonzero-expand", map[string]any{"transcript_ref": ref, "expand_turn": "1"})
+		if !meaningful.IsError {
+			t.Fatal("nonzero artifact expand_turn succeeded")
+		}
+		repaired := closeAndDrainRepairedEvents(sess, repairedCh)
+		assertReadRepairChanges(t, repaired, "artifact-string-zeros", "coerce_type:expand_turn:", "coerce_type:context_lines:", "normalize_default:output_match:", "normalize_default:expand_turn:", "normalize_default:context_lines:")
+		assertReadRepairChanges(t, repaired, "artifact-null-search-context", "normalize_default:context_lines:")
+		assertReadRepairChanges(t, repaired, "artifact-null-output-match", "normalize_default:output_match:")
+	})
+}
+
+func execReadTranscriptThroughSession(t *testing.T, sess *Session, id string, args map[string]any) tool.ExecResult {
+	t.Helper()
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	return sess.execTool(context.Background(), llm.ToolCallData{ID: id, Name: "read_transcript", Arguments: encoded}, "")
+}
+
+func closeAndDrainRepairedEvents(sess *Session, repairedCh <-chan []events.ToolCallRepairedData) []events.ToolCallRepairedData {
+	sess.Close()
+	return <-repairedCh
+}
+
+func assertReadRepairTelemetry(t *testing.T, repaired []events.ToolCallRepairedData, callID string, fields ...string) {
+	t.Helper()
+	for _, event := range repaired {
+		if event.ToolName != "read_transcript" || event.CallID != callID {
+			continue
+		}
+		if len(event.Changes) != len(fields) {
+			t.Fatalf("repair changes = %v, want one per field %v", event.Changes, fields)
+		}
+		for _, field := range fields {
+			found := false
+			for _, change := range event.Changes {
+				if strings.HasPrefix(change, "normalize_default:"+field+":") {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("repair changes = %v, want normalized %q", event.Changes, field)
+			}
+		}
+		return
+	}
+	t.Fatalf("no read_transcript repair event for %q: %+v", callID, repaired)
+}
+
+func assertReadRepairChanges(t *testing.T, repaired []events.ToolCallRepairedData, callID string, want ...string) {
+	t.Helper()
+	for _, event := range repaired {
+		if event.ToolName != "read_transcript" || event.CallID != callID {
+			continue
+		}
+		if len(event.Changes) != len(want) {
+			t.Fatalf("repair changes = %v, want one change per %v", event.Changes, want)
+		}
+		for _, prefix := range want {
+			count := 0
+			for _, change := range event.Changes {
+				if strings.HasPrefix(change, prefix) {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("repair changes = %v, want exactly one %q", event.Changes, prefix)
+			}
+		}
+		return
+	}
+	t.Fatalf("no read_transcript repair event for %q: %+v", callID, repaired)
+}
+
+func TestTaskListTool_UpdateShowsAllComplete(t *testing.T) {
+	t.Parallel()
+	sess := newReminderSession(t)
+	executeTaskList(t, sess, "c1", `{"add":[{"type":"research","description":"Only task","prompt":"Do it"}]}`)
+	executeTaskList(t, sess, "c2", `{"update":[{"id":1,"status":"done"}]}`)
+	assertTaskListDone(t, sess)
+	completion := singleTaskCompletionLLMPayload(t, sess)
+	if completion.CompletionState != "ready_for_final_output" {
+		t.Fatalf("completion state = %q, want ready_for_final_output", completion.CompletionState)
+	}
+	if len(completion.BlockingDelegateIDs) != 0 {
+		t.Fatalf("blocking delegate IDs = %v, want none", completion.BlockingDelegateIDs)
+	}
+}
+
+func TestTaskTool_CancelledTerminalListUsesOutcomeSummary(t *testing.T) {
+	t.Parallel()
+	update := func(sess *Session, status taskpkg.TaskStatus) string {
+		t.Helper()
+		executeTaskList(t, sess, "add", `{"add":[{"description":"stop","prompt":"stop"}]}`)
+		res := executeTaskList(t, sess, "update", fmt.Sprintf(`{"update":[{"id":1,"status":%q}]}`, status))
+		if tasks := sess.Tasks(); len(tasks) != 1 || tasks[0].Status != status {
+			t.Fatalf("%s update left tasks %+v", status, tasks)
+		}
+		return res.FullOutput
+	}
+	numbers := regexp.MustCompile(`#?\d+`)
+	terminal := func(status taskpkg.TaskStatus, done, cancelled int) string {
+		t.Helper()
+		ready := newReminderSession(t)
+		out := update(ready, status)
+		summary := taskpkg.Summarize(ready.Tasks())
+		if !summary.NoActionableTasks() || summary.AllDone() != (status == taskpkg.TaskDone) || summary.Done != done || summary.Cancelled != cancelled {
+			t.Fatalf("%s list summary: %+v", status, summary)
+		}
+		parts := strings.Split(out, ". ")
+		if len(parts) != 3 || parts[1] == "" || strings.Count(out, ".") != 3 || strings.Contains(out, "\n") {
+			t.Fatalf("%s terminal report: %q", status, out)
+		}
+		wantNumbers := []string{"1", strconv.Itoa(done), strconv.Itoa(cancelled), "0", "1"}
+		if !slices.Equal(numbers.FindAllString(out, -1), wantNumbers) {
+			t.Fatalf("%s acknowledgment and progress: %q, want %v", status, out, wantNumbers)
+		}
+
+		// A live inline waiter adds a dependency to the report without
+		// changing which outcome the task list reached.
+		const id = "dlg_blocking"
+		blocked := newReminderSession(t)
+		seedDelegateControllerIdle(t, blocked.delegateController, id, "")
+		lease, _ := startDelegateDeliveryGeneration(t, blocked.delegateController, id, true)
+		waiting := update(blocked, status)
+		finishDelegateDeliveryGeneration(t, blocked.delegateController, lease, "resolved")
+		if !strings.HasPrefix(waiting, parts[0]+". "+parts[1]+"; ") || !strings.HasSuffix(waiting, id+". "+parts[2]) {
+			t.Errorf("%s outcome changed with a blocker: ready=%q waiting=%q", status, out, waiting)
+		}
+		return parts[1]
+	}
+	cancelled := terminal(taskpkg.TaskCancelled, 0, 1)
+	done := terminal(taskpkg.TaskDone, 1, 0)
+	if cancelled == done {
+		t.Fatalf("cancelled and done reported the same outcome: %q", done)
+	}
+}
+
+func TestTaskListTool_UpdateNamesBlockingDelegateDependency(t *testing.T) {
+	root, fixture, entered, release := newBlockingColdDelegateRuntime(t)
+
+	outcomes := make(chan delegateSendOutcome, 1)
+	go func() {
+		outcomes <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "resolve the open question", 60_000)
+	}()
+	<-entered
+
+	finishDelegateOwnerTask(t, root)
+	if got := root.delegateController.blockingDelegateIDs(root.delegateRootSessionID, root.owningDelegateID); !reflect.DeepEqual(got, []string{fixture.delegateID}) {
+		t.Fatalf("live blocking delegate IDs = %v, want [%s]", got, fixture.delegateID)
+	}
+	completion := singleTaskCompletionLLMPayload(t, root)
+	if completion.CompletionState != "waiting_for_blocking_delegates" {
+		t.Fatalf("completion state = %q, want waiting_for_blocking_delegates", completion.CompletionState)
+	}
+	if !reflect.DeepEqual(completion.BlockingDelegateIDs, []string{fixture.delegateID}) {
+		t.Fatalf("model completion payload = %+v, want blocking delegate %s", completion, fixture.delegateID)
+	}
+
+	close(release)
+	outcome := <-outcomes
+	if outcome.result.Err != nil || outcome.result.Status != "completed" || outcome.commit == nil {
+		t.Fatalf("blocking delegate outcome = %#v", outcome.result)
+	}
+	abortUnpersistedDelegateOutcome(t, outcome)
+}
+
+func TestTaskListTool_UpdateLeavesBackgroundDelegateOutOfDependencyReminder(t *testing.T) {
+	root, fixture, entered, release := newBlockingColdDelegateRuntime(t)
+
+	outcomes := make(chan delegateSendOutcome, 1)
+	go func() {
+		outcomes <- (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "resolve in background", 0)
+	}()
+	<-entered
+
+	finishDelegateOwnerTask(t, root)
+	if got := root.delegateController.blockingDelegateIDs(root.delegateRootSessionID, root.owningDelegateID); len(got) != 0 {
+		t.Fatalf("live blocking delegate IDs = %v, want none", got)
+	}
+	completion := singleTaskCompletionLLMPayload(t, root)
+	if completion.CompletionState != "ready_for_final_output" || len(completion.BlockingDelegateIDs) != 0 {
+		t.Fatalf("model completion payload = %+v, want ready with no blocking delegates", completion)
+	}
+
+	close(release)
+	outcome := <-outcomes
+	if outcome.result.Err != nil || outcome.result.Action != "started" {
+		t.Fatalf("background delegate outcome = %#v", outcome.result)
+	}
+}
+
+func TestTaskListTool_UpdateIgnoresTerminalDelegates(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		failed bool
+	}{
+		{name: "completed"},
+		{name: "failed", failed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newColdDelegateFixture(t, "")
+			if tc.failed {
+				fixture.client.Register(newFakeErrAdapter("openai", []func(llm.Request) (llm.Response, error){
+					func(llm.Request) (llm.Response, error) {
+						return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 403, "scripted delegate failure", nil, nil)
+					},
+				}))
+			} else {
+				fixture.adapter.setSteps([]func(llm.Request) llm.Response{
+					func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "done") },
+				})
+			}
+			root, err := restoreDelegateResourceBootstrapSession(fixture.client, fixture.profile, fixture.workspace, fixture.meta, fixture.stateDir)
+			if err != nil {
+				t.Fatalf("restore root: %v", err)
+			}
+			defer root.Close()
+
+			outcome := (delegateRuntime{owner: root}).send(context.Background(), fixture.delegateID, "resolve terminally", 60_000)
+			if outcome.result.Err != nil {
+				t.Fatalf("terminal delegate error: %v", outcome.result.Err)
+			}
+			wantStatus := "completed"
+			if tc.failed {
+				wantStatus = "failed"
+			}
+			if got := string(outcome.result.Status); got != wantStatus {
+				t.Fatalf("terminal delegate status = %q, want %q", got, wantStatus)
+			}
+			abortUnpersistedDelegateOutcome(t, outcome)
+
+			finishDelegateOwnerTask(t, root)
+			if got := root.delegateController.blockingDelegateIDs(root.delegateRootSessionID, root.owningDelegateID); len(got) != 0 {
+				t.Fatalf("live blocking delegate IDs = %v, want none", got)
+			}
+			completion := singleTaskCompletionLLMPayload(t, root)
+			if completion.CompletionState != "ready_for_final_output" || len(completion.BlockingDelegateIDs) != 0 {
+				t.Fatalf("model completion payload = %+v, want ready with no blocking delegates", completion)
+			}
+		})
+	}
+}
+
+func finishDelegateOwnerTask(t *testing.T, root *Session) {
+	t.Helper()
+	executeTaskList(t, root, "task-append", `{"add":[{"type":"research","description":"Finish the answer","prompt":"Finish it"}]}`)
+	executeTaskList(t, root, "task-done", `{"update":[{"id":1,"status":"done"}]}`)
+	assertTaskListDone(t, root)
+}
+
+func assertTaskListDone(t *testing.T, sess *Session) {
+	t.Helper()
+	tasks := sess.getOrCreateTaskStore().View()
+	if len(tasks) != 1 || tasks[0].Status != taskpkg.TaskDone {
+		t.Fatalf("task list = %v, want one done task", tasks)
+	}
+}
+
+type taskCompletionLLMPayload struct {
+	CompletionState     string   `json:"completion_state"`
+	BlockingDelegateIDs []string `json:"blocking_delegate_ids"`
+}
+
+func singleTaskCompletionLLMPayload(t *testing.T, sess *Session) taskCompletionLLMPayload {
+	t.Helper()
+	sess.mu.Lock()
+	var matches []steeringMessage
+	for _, message := range sess.inbox.SteeringSnapshot() {
+		if message.Kind == events.SteeringKindTasksDone {
+			matches = append(matches, message)
+		}
+	}
+	sess.mu.Unlock()
+	if len(matches) != 1 {
+		t.Fatalf("tasks-done steering count = %d, want 1", len(matches))
+	}
+	return parseTaskCompletionLLMPayload(t, sess.steeringMessageToLLM(matches[0]))
+}
+
+func parseTaskCompletionLLMPayload(t *testing.T, message llm.Message) taskCompletionLLMPayload {
+	t.Helper()
+	const (
+		start = "<evener-task-completion>"
+		end   = "</evener-task-completion>"
+	)
+	text := message.Text()
+	if strings.Count(text, start) != 1 || strings.Count(text, end) != 1 {
+		t.Fatalf("model-consumed tasks-done message has no unique machine payload")
+	}
+	jsonStart := strings.Index(text, start) + len(start)
+	jsonEnd := strings.Index(text[jsonStart:], end)
+	if jsonEnd < 0 {
+		t.Fatal("model-consumed tasks-done message has an unterminated machine payload")
+	}
+	raw := text[jsonStart : jsonStart+jsonEnd]
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		t.Fatalf("decode model-consumed task completion payload: %v", err)
+	}
+	for _, field := range []string{"completion_state", "blocking_delegate_ids"} {
+		if _, ok := fields[field]; !ok {
+			t.Fatalf("model-consumed task completion payload missing machine field %q", field)
+		}
+	}
+	var payload taskCompletionLLMPayload
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("decode typed model-consumed task completion payload: %v", err)
+	}
+	return payload
+}
+
+func TestTaskTool_UpdateCompletionUsesLegacySteerFallback(t *testing.T) {
+	t.Parallel()
+	store := taskpkg.NewTaskStore(t.TempDir(), "task-tool")
+	if _, err := store.Append([]taskpkg.TaskInput{{Description: "finish", Prompt: "finish"}}); err != nil {
+		t.Fatalf("append tasks: %v", err)
+	}
+	if _, err := store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskInProgress}}); err != nil {
+		t.Fatalf("seed task 1 in_progress: %v", err)
+	}
+	var steers []string
+	deps := &toolDeps{
+		emit: func(events.EventData) {},
+		steer: func(text, _ string) error {
+			steers = append(steers, text)
+			return nil
+		},
+		resultToolName: func() string { return "communicate" },
+		taskGuard: taskGuard{
+			getOrCreateTaskStore: func() *taskpkg.TaskStore { return store },
+			markUsed:             func() {},
+		},
+	}
+	reg := tool.NewRegistry()
+	if err := registerTaskTools(reg, deps); err != nil {
+		t.Fatal(err)
+	}
+	result := reg.ExecuteCall(context.Background(), nil, llm.ToolCallData{
+		ID:        "task-call",
+		Name:      "task_list",
+		Arguments: json.RawMessage(`{"update":[{"id":1,"status":"done"}]}`),
+	})
+	if result.IsError {
+		t.Fatalf("done update failed: %s", result.Output)
+	}
+	if len(steers) != 1 {
+		t.Fatalf("legacy completion steering count = %d, want 1", len(steers))
+	}
+	payload := parseTaskCompletionLLMPayload(t, llm.User(steers[0]))
+	if payload.CompletionState != "ready_for_final_output" || len(payload.BlockingDelegateIDs) != 0 {
+		t.Fatalf("legacy completion payload = %+v, want ready with no blocking delegates", payload)
+	}
+}
+
+// compactWireCall builds a compact_context call from the model's raw argument
+// bytes, so an explicit null reaches schema validation and Exec.
+func compactWireCall(id, wireArgs string) llm.ToolCallData {
+	return llm.ToolCallData{ID: id, Name: "compact_context", Arguments: json.RawMessage(wireArgs)}
+}
+
+// TestCompactContext_AcceptsDocumentedNullArguments drives compact_context
+// through the registry: the descriptions promise that an omitted or null note
+// and instructions are the empty string, and that an omitted or null
+// reload_skills is no selection. Each documented shape must reach Exec and act
+// as its description says, instead of being rejected as invalid arguments.
+func TestCompactContext_AcceptsDocumentedNullArguments(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		wireArgs   string
+		wantNote   string
+		wantForced bool
+	}{
+		{"null note clears the pending note", `{"note_to_self":null}`, "", false},
+		{"no arguments at all clear the pending note", `{}`, "", false},
+		{"null instructions keep the note and ask for a compaction", `{"note_to_self":"keep me","compaction_instructions":null}`, "keep me", true},
+		{"null reload_skills is no selection", `{"note_to_self":"","reload_skills":null}`, "", false},
+		{"empty reload_skills still compacts without a note", `{"reload_skills":[]}`, "", true},
+		{"every null together is the same clear", `{"note_to_self":null,"compaction_instructions":null,"reload_skills":null}`, "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestSession(t)
+			s.setPinnedNote("stale note")
+
+			res := s.reg.ExecuteCall(context.Background(), nil, compactWireCall("call_compact_context", tc.wireArgs))
+			if res.IsError {
+				t.Fatalf("compact_context rejected documented arguments %s: %s", tc.wireArgs, res.Output)
+			}
+			if got := s.pinnedNote(); got != tc.wantNote {
+				t.Fatalf("pinned note after %s = %q, want %q", tc.wireArgs, got, tc.wantNote)
+			}
+			_, forced := s.takeForceRequest()
+			if forced != tc.wantForced {
+				t.Fatalf("compaction requested after %s = %v, want %v", tc.wireArgs, forced, tc.wantForced)
+			}
+		})
+	}
+}
+
+// TestCompactContext_RejectsWrongArgumentTypes keeps validation strict where a
+// value cannot be read as the zero value the descriptions name: a wrong note or
+// instructions type is still a rejected call that mutates nothing. An invalid
+// reload_skills shape is pinned in TestSkillReloadSelection_CompactToolSchemaInvalidSchedulesNothing.
+func TestCompactContext_RejectsWrongArgumentTypes(t *testing.T) {
+	t.Parallel()
+
+	s := newTestSession(t)
+	s.setPinnedNote("stale note")
+	for _, wireArgs := range []string{
+		`{"note_to_self":7}`,
+		`{"note_to_self":true}`,
+		`{"note_to_self":{}}`,
+		`{"note_to_self":"","compaction_instructions":7}`,
+		`{"note_to_self":"","compaction_instructions":[]}`,
+	} {
+		t.Run(wireArgs, func(t *testing.T) {
+			res := s.reg.ExecuteCall(context.Background(), nil, compactWireCall("call_compact_context", wireArgs))
+			if !res.IsError {
+				t.Fatalf("compact_context accepted wrong-typed arguments %s: %s", wireArgs, res.Output)
+			}
+			if got := s.pinnedNote(); got != "stale note" {
+				t.Fatalf("rejected call %s mutated the note: got %q", wireArgs, got)
+			}
+			if _, forced := s.takeForceRequest(); forced {
+				t.Fatalf("rejected call %s requested a compaction", wireArgs)
+			}
+		})
+	}
+}
+
+func TestCompactTool_PinsAndRequests(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	rt := s.reg.Get("compact_context")
+	if rt == nil {
+		t.Fatal("compact tool not registered")
+	}
+	_, err := rt.Exec(context.Background(), nil, map[string]any{
+		"note_to_self":            "keep the migration plan",
+		"compaction_instructions": "drop the build logs",
+	})
+	if err != nil {
+		t.Fatalf("compact exec: %v", err)
+	}
+	if s.pinnedNote() != "keep the migration plan" {
+		t.Fatalf("note not pinned: got %q", s.pinnedNote())
+	}
+	instr, ok := s.takeForceRequest()
+	if !ok || instr != "drop the build logs" {
+		t.Fatalf("force not requested: %q %v", instr, ok)
+	}
+}
+
+func TestCompactTool_ClearNote_NoForce(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.setPinnedNote("old")
+	rt := s.reg.Get("compact_context")
+	if rt == nil {
+		t.Fatal("compact tool not registered")
+	}
+	if _, err := rt.Exec(context.Background(), nil, map[string]any{"note_to_self": ""}); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if s.pinnedNote() != "" {
+		t.Fatalf("empty note should clear, got %q", s.pinnedNote())
+	}
+	if _, ok := s.takeForceRequest(); ok {
+		t.Fatal("clearing a note must not force a compaction")
+	}
+}
+
+func TestCompactTool_DoubleCompact_Errors(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	rt := s.reg.Get("compact_context")
+	if _, err := rt.Exec(context.Background(), nil, map[string]any{"note_to_self": "a"}); err != nil {
+		t.Fatalf("first compact: %v", err)
+	}
+	if _, err := rt.Exec(context.Background(), nil, map[string]any{"note_to_self": "b"}); err == nil {
+		t.Fatal("second compact in the same round must error")
+	}
+	// The rejected second call must not have clobbered the accepted first note.
+	if got := s.pinnedNote(); got != "a" {
+		t.Fatalf("rejected double-call mutated the note: got %q, want %q", got, "a")
+	}
+}
+
+func TestCompactTool_LowPressurePredictionReflectsFoldableHistory(t *testing.T) {
+	t.Parallel()
+	// 1. With empty history (no foldable turns) and light pressure, it matches predictionMessage for non-foldable light context.
+	sLight := newTestSession(t)
+	if sLight.hasFoldableHistory() {
+		t.Fatal("expected empty history to report no foldable turns")
+	}
+	rtLight := sLight.reg.Get("compact_context")
+	if rtLight == nil {
+		t.Fatal("compact tool not registered")
+	}
+	resLight, err := rtLight.Exec(context.Background(), nil, map[string]any{"note_to_self": "pinned note"})
+	if err != nil {
+		t.Fatalf("compact exec: %v", err)
+	}
+	srLight, ok := resLight.(tool.StateResult)
+	if !ok {
+		t.Fatalf("expected StateResult, got %T", resLight)
+	}
+	wantLight := skillstate.PredictionMessage(false, sLight.contextPressure(), false)
+	if srLight.Output != wantLight {
+		t.Fatalf("srLight.Output = %q, want %q", srLight.Output, wantLight)
+	}
+
+	// 2. With history larger than PreserveRecentTurns (e.g. 10 turns > 6), even at low pressure (< 0.30),
+	// it must match predictionMessage for seam compaction and differ from the light non-foldable prediction.
+	sHeavy := newTestSession(t)
+	sHeavy.mu.Lock()
+	for i := range 10 {
+		sHeavy.history = append(sHeavy.history, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("turn %d", i))))
+	}
+	sHeavy.mu.Unlock()
+	if !sHeavy.hasFoldableHistory() {
+		t.Fatal("expected 10-turn history to report foldable turns")
+	}
+
+	rtHeavy := sHeavy.reg.Get("compact_context")
+	if rtHeavy == nil {
+		t.Fatal("compact tool not registered")
+	}
+	resHeavy, err := rtHeavy.Exec(context.Background(), nil, map[string]any{"note_to_self": "pinned note 2"})
+	if err != nil {
+		t.Fatalf("compact exec: %v", err)
+	}
+	srHeavy, ok := resHeavy.(tool.StateResult)
+	if !ok {
+		t.Fatalf("expected StateResult, got %T", resHeavy)
+	}
+	if srHeavy.Output == srLight.Output {
+		t.Fatalf("foldable history output must differ from non-foldable output: %q", srHeavy.Output)
+	}
+	wantHeavy := skillstate.PredictionMessage(false, 0.50, true)
+	if srHeavy.Output != wantHeavy {
+		t.Fatalf("srHeavy.Output = %q, want seam compaction prediction %q", srHeavy.Output, wantHeavy)
+	}
+}
+
+func TestCompactTool_LowPressurePredictionAtPreserveRecentBoundary(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	// Exactly 6 turns (equal to PreserveRecentTurns):
+	// During tool execution, TurnAssistant is turn 6, and TurnToolResults will be turn 7
+	// before compaction runs at the seam. hasFoldableHistory must account for it.
+	s.mu.Lock()
+	for i := range 6 {
+		s.history = append(s.history, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("turn %d", i))))
+	}
+	s.mu.Unlock()
+
+	if !s.hasFoldableHistory() {
+		t.Fatal("expected 6-turn history to report foldable turns accounting for in-flight tool result")
+	}
+
+	rt := s.reg.Get("compact_context")
+	if rt == nil {
+		t.Fatal("compact tool not registered")
+	}
+	res, err := rt.Exec(context.Background(), nil, map[string]any{"note_to_self": "boundary note"})
+	if err != nil {
+		t.Fatalf("compact exec: %v", err)
+	}
+	sr, ok := res.(tool.StateResult)
+	if !ok {
+		t.Fatalf("expected StateResult, got %T", res)
+	}
+	want := skillstate.PredictionMessage(false, 0.50, true)
+	if sr.Output != want {
+		t.Fatalf("at boundary len==6, sr.Output = %q, want seam compaction prediction %q", sr.Output, want)
 	}
 }

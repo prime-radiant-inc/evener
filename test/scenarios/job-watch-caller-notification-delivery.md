@@ -19,7 +19,7 @@ watch two ways — implicit notify, and an explicit `send:{to:"caller"}`
 — and assert they were distinct coexisting watch keys. `send` was
 removed from the public schema by commit `9d0d777c6` (2026-06-22); it
 is now rejected with `additionalProperties 'send' not allowed`
-(`agent/session_tools_jobs_watch_test.go:241`) and there is exactly one
+(`agent/session_tools_jobs_test.go:2145`) and there is exactly one
 delivery model. That arm is gone. The idle-wake and coalescing arms are
 untouched by the removal and are what this card now covers.
 

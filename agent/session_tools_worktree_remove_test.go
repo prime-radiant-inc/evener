@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,10 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/bucketref"
+	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/shelltool"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/worktree"
 )
 
@@ -2033,4 +2039,1279 @@ func TestWorktreeDeadAnchor_LiveAnchorListStillWorks(t *testing.T) {
 	if _, ok := worktreeEntryByPath(entries, path); !ok {
 		t.Fatalf("list did not report the created lane %q; entries = %+v", path, entries)
 	}
+}
+
+// Task 20: real liveWorkUnder plumbing (spec §5 remove step 4, §7
+// liveWorkUnder). These tests exercise the production scan directly — real
+// background shell jobs and real live subagent envs — never the
+// worktreeLiveWorkStub test seam
+// (session_tools_worktree_remove_test.go's stub tests cover the guard CALL
+// site only).
+//
+// The subject throughout is evener's own guard: what liveWorkUnder enumerates from
+// evener's shell jobs, stable delegate descriptors, and subagent envs, and how
+// remove and sweep respond to it.
+// The blockers stay real (real background shell jobs, real child sessions); only
+// the lane the guard is asked about is built on the scripted git boundary
+// (scriptedLaneRepo, driven through wtRepo's shared operation helpers). See
+// docs/developing-evener/testing.md for the rule.
+
+// --- real background shell job ---
+
+// TestWorktreeRemove_LiveWorkGuardRefusesRealBackgroundShellJob covers the
+// brief's core failing-test list: a background shell job launched with its
+// working dir rooted exactly at the worktree records that launch workdir,
+// liveWorkUnder finds it, and remove refuses even after the session has
+// since switched elsewhere (spec §5 remove step 4: "A child may have been
+// started with a working dir under a worktree while the parent has already
+// switched elsewhere").
+func TestWorktreeRemove_LiveWorkGuardRefusesRealBackgroundShellJob(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+
+	// Launch the background shell job exactly the way the registered shell
+	// tool does (session_tools_shell.go): WorkingDir comes from the executing
+	// env, not the model. The session is currently inside the lane, so this
+	// is the "equal to path" case.
+	env := r.s.currentEnv()
+	se, ok := env.(execenv.StreamingExecutor)
+	if !ok {
+		t.Fatal("session env does not support streaming")
+	}
+	shellRes := runShell(context.Background(), r.s.jobManager, se, shelltool.Request{
+		Command:    "sleep 30",
+		Background: true,
+		WorkingDir: env.WorkingDirectory(),
+	})
+	if shellRes.JobID == "" || !shellRes.RunningInBackground {
+		t.Fatalf("shell result = %+v, want a running background job", shellRes)
+	}
+
+	// Switch elsewhere: the parent leaves the lane, but the background job's
+	// recorded launch workdir still points at it.
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane", "force": true}); err == nil {
+		t.Fatal("expected remove to be refused by the live shell job")
+	} else if !strings.Contains(err.Error(), shellRes.JobID) {
+		t.Errorf("error should surface the live job id, got: %v", err)
+	}
+	if _, statErr := os.Stat(path); statErr != nil {
+		t.Errorf("worktree removed despite the live shell job: %v", statErr)
+	}
+
+	// Stop the job; once it has left jm.running, remove proceeds.
+	if _, err := r.s.jobManager.stop(shellRes.JobID); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	waitForShellDone(t, r.s.jobManager, shellRes.JobID)
+	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err != nil {
+		t.Fatalf("remove after the shell job stopped: %v", err)
+	}
+}
+
+// --- real live subagent env ---
+
+// TestWorktreeRemove_LiveWorkGuardRefusesLiveSubagentEnv covers the brief's
+// "subagent envs enumerated too": a live subagent (no delegate job record —
+// plain subagents mint none, subagents.go) rooted under (not at) the
+// worktree still refuses removal, and it does so via the child's CURRENT
+// env, not a launch-time snapshot.
+func TestWorktreeRemove_LiveWorkGuardRefusesLiveSubagentEnv(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+
+	// sub.id mirrors production (subagents.go: "id: subSess.id") — liveWorkUnder
+	// reports the live CHILD SESSION's id (child.id), the identifier that
+	// actually appears in job records and tool-visible ids, not an arbitrary
+	// subagent-local label.
+	child := newSession(t, withDir(nested), withConfig(worktreeTestSessionConfig()))
+	sub := &subagent{id: child.id, sess: child}
+	r.s.subagents.track(sub)
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane", "force": true}); err == nil {
+		t.Fatal("expected remove to be refused by the live subagent env")
+	} else if !strings.Contains(err.Error(), child.id) {
+		t.Errorf("error should surface the live subagent id %q, got: %v", child.id, err)
+	}
+	if _, statErr := os.Stat(path); statErr != nil {
+		t.Errorf("worktree removed despite the live subagent: %v", statErr)
+	}
+
+	r.s.subagents.remove(child.id)
+	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err != nil {
+		t.Fatalf("remove after untracking the subagent: %v", err)
+	}
+}
+
+// --- negative: unrelated live work must not false-positive ---
+
+// TestWorktreeRemove_LiveWorkGuardIgnoresUnrelatedWork checks a live shell
+// job rooted in a SIBLING worktree lane (a different worktree under the same
+// Project.ID); that unrelated sibling shell job does not block removing the
+// target lane.
+func TestWorktreeRemove_LiveWorkGuardIgnoresUnrelatedWork(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	target, err := r.create(t, map[string]any{"name": "target-lane"})
+	if err != nil {
+		t.Fatalf("create target: %v", err)
+	}
+	targetPath := target["path"].(string)
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+	sibling, err := r.create(t, map[string]any{"name": "sibling-lane"})
+	if err != nil {
+		t.Fatalf("create sibling: %v", err)
+	}
+	siblingPath := sibling["path"].(string)
+
+	env := r.s.currentEnv()
+	se, ok := env.(execenv.StreamingExecutor)
+	if !ok {
+		t.Fatal("session env does not support streaming")
+	}
+	shellRes := runShell(context.Background(), r.s.jobManager, se, shelltool.Request{
+		Command:    "sleep 30",
+		Background: true,
+		WorkingDir: env.WorkingDirectory(),
+	})
+	if shellRes.JobID == "" || !shellRes.RunningInBackground {
+		t.Fatalf("shell result = %+v, want a running background job", shellRes)
+	}
+	t.Cleanup(func() {
+		_, _ = r.s.jobManager.stop(shellRes.JobID)
+	})
+	if siblingPath != env.WorkingDirectory() {
+		t.Fatalf("sibling lane path mismatch: %q vs %q", siblingPath, env.WorkingDirectory())
+	}
+
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit sibling: %v", err)
+	}
+	if _, err := r.removeOp(t, map[string]any{"name": "target-lane"}); err != nil {
+		t.Fatalf("remove target-lane refused by unrelated live work: %v", err)
+	}
+	if _, statErr := os.Stat(targetPath); statErr == nil {
+		t.Errorf("target-lane still present after a clean remove")
+	}
+}
+
+// TestWorktreeLiveWorkUnder_SkipsSubagentEmptyWorkingDirectory covers
+// liveWorkUnder's defensive skip for a tracked subagent whose env reports an
+// empty WorkingDirectory() — a state a real LocalExecutionEnvironment never
+// produces (RootDir is always non-empty), but reachable via any other
+// ExecutionEnvironment implementation, so the scan must not treat "" as a
+// (false) match against every target path via identifier.PathUnder's "under root"
+// arithmetic. A SECOND, genuinely live subagent rooted under the target lane
+// is tracked alongside it to prove the skip doesn't swallow real live work.
+//
+// The sibling branch (a tracked subagent whose env is nil) is not exercised
+// here: forcing that state by directly nilling a live *Session's env field
+// breaks the session's OTHER invariants (session_lifecycle.go's close path
+// dereferences the env unconditionally and panics), so it is not a state a
+// real *Session can safely reach — see the doc comment on that branch in
+// liveWorkUnder itself.
+func TestWorktreeLiveWorkUnder_SkipsSubagentEmptyWorkingDirectory(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+
+	emptyWDChild := newSession(t, withDir(r.mainRoot), withConfig(worktreeTestSessionConfig()))
+	emptyWDChild.mu.Lock()
+	emptyWDChild.env = &timeoutEnv{wd: ""}
+	emptyWDChild.mu.Unlock()
+	r.s.subagents.track(&subagent{id: emptyWDChild.id, sess: emptyWDChild})
+	t.Cleanup(func() { r.s.subagents.remove(emptyWDChild.id) })
+	// Restore a real env before the session's own Close() cleanup runs.
+	t.Cleanup(func() {
+		emptyWDChild.mu.Lock()
+		emptyWDChild.env = execenv.NewLocalExecutionEnvironment(r.mainRoot)
+		emptyWDChild.mu.Unlock()
+	})
+
+	liveChild := newSession(t, withDir(nested), withConfig(worktreeTestSessionConfig()))
+	r.s.subagents.track(&subagent{id: liveChild.id, sess: liveChild})
+	t.Cleanup(func() { r.s.subagents.remove(liveChild.id) })
+
+	live := r.s.liveWorkUnder(path)
+	found := false
+	for _, l := range live {
+		if strings.Contains(l, liveChild.id) {
+			found = true
+		}
+		if strings.Contains(l, emptyWDChild.id) {
+			t.Errorf("liveWorkUnder reported the empty-WorkingDirectory subagent: %v", live)
+		}
+	}
+	if !found {
+		t.Errorf("liveWorkUnder = %v, want it to still find the genuinely live subagent %s", live, liveChild.id)
+	}
+}
+
+// --- remove refusal legibility: dispose hint ---
+
+func seedStableRetainedDelegateAtPath(t *testing.T, s *Session, path, isolation string) (delegateID, childID string) {
+	t.Helper()
+	c := s.delegateController
+	delegateID = c.newDelegateID()
+	childID = "child-" + delegateID
+	descriptor := delegatestore.Descriptor{
+		ChildSessionID:   childID,
+		TranscriptRef:    bucketref.RefFor("", childID),
+		OwnerSessionID:   s.id,
+		VisibleSessionID: s.id,
+		Task:             "stable retained fixture",
+		AgentType:        "default",
+		ToolNameCeiling:  []string{"communicate"},
+		WorkingDir:       path,
+		LocalEnvPolicy:   "default",
+		Isolation:        isolation,
+		Resumable:        true,
+	}
+	c.mu.Lock()
+	_, err := c.appendLocked(delegatestore.Event{
+		Kind:       delegatestore.EventDelegateCreated,
+		DelegateID: delegateID,
+		Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
+	})
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("append delegate: %v", err)
+	}
+	return delegateID, childID
+}
+
+// TestWorktreeRemove_RetainedIdleDelegate_SuggestsDispose covers the brief's
+// refusal-copy deliverable (spec §P1 step 3): when remove is blocked ONLY by
+// retained, idle delegate children, the refusal names the delegate id and
+// suggests `manage_worktree op=dispose id=<dlg_…>` instead of dead-ending the
+// caller with an opaque "live work" refusal it (correctly) will not bypass.
+// force is deliberately false here: this pins the HINT text on the plain
+// refusal path. WS8 Task 2's force-cascade tests
+// (session_tools_worktree_remove_force_dispose_test.go) cover what force:true
+// does instead — it attempts the sanctioned dispose cascade rather than just
+// suggesting it, so the stable retained descriptor remains scoped to these
+// hint-text assertions.
+func TestWorktreeRemove_RetainedIdleDelegate_SuggestsDispose(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+
+	delegateID, childID := seedStableRetainedDelegateAtPath(t, r.s, nested, "worktree")
+
+	_, err = r.removeOp(t, map[string]any{"name": "lane", "force": false})
+	if err == nil {
+		t.Fatal("expected remove to be refused by the retained idle delegate")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, childID) {
+		t.Errorf("refusal should still name the blocker %q, got: %v", childID, msg)
+	}
+	if !strings.Contains(msg, delegateID) {
+		t.Errorf("refusal should name the delegate id %q, got: %v", delegateID, msg)
+	}
+	if !strings.Contains(msg, "op=dispose") {
+		t.Errorf("refusal should suggest op=dispose, got: %v", msg)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("lane should remain after refusal: %v", err)
+	}
+}
+
+// TestWorktreeRemove_RetainedIdleSubagent_NoDisposeHint keeps an unowned
+// retained idle subagent as a removal blocker without suggesting an operation
+// that can only reclaim an isolated worktree lane.
+func TestWorktreeRemove_RetainedIdleSubagent_NoDisposeHint(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+
+	child := newSession(t, withDir(nested), withConfig(worktreeTestSessionConfig()))
+	r.s.subagents.track(&subagent{id: child.id, sess: child})
+
+	_, err = r.removeOp(t, map[string]any{"name": "lane", "force": true})
+	if err == nil {
+		t.Fatal("expected remove to be refused by the retained ordinary delegate")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, child.id) {
+		t.Errorf("refusal should still name the blocker %q, got: %v", child.id, msg)
+	}
+	if strings.Contains(msg, "op=dispose") {
+		t.Errorf("ordinary delegate must not get a dispose hint, got: %v", msg)
+	}
+}
+
+// TestWorktreeRemove_RunningBlocker_NoDisposeHint confirms the hint fires ONLY
+// when every blocker is a retained idle delegate: a genuine running shell under
+// the lane (alongside the retained delegate) leaves the generic refusal in
+// place, since disposing the idle delegate would not clear the running work.
+func TestWorktreeRemove_RunningBlocker_NoDisposeHint(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+
+	env := r.s.currentEnv()
+	se, ok := env.(execenv.StreamingExecutor)
+	if !ok {
+		t.Fatal("session env does not support streaming")
+	}
+	shellRes := runShell(context.Background(), r.s.jobManager, se, shelltool.Request{
+		Command:    "sleep 30",
+		Background: true,
+		WorkingDir: env.WorkingDirectory(),
+	})
+	if shellRes.JobID == "" || !shellRes.RunningInBackground {
+		t.Fatalf("shell result = %+v, want a running background job", shellRes)
+	}
+	t.Cleanup(func() { _, _ = r.s.jobManager.stop(shellRes.JobID) })
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+
+	_, _ = seedStableRetainedDelegateAtPath(t, r.s, nested, "worktree")
+
+	_, err = r.removeOp(t, map[string]any{"name": "lane", "force": true})
+	if err == nil {
+		t.Fatal("expected remove to be refused")
+	}
+	if strings.Contains(err.Error(), "op=dispose") {
+		t.Errorf("running shell blocker must NOT get a dispose hint, got: %v", err)
+	}
+}
+
+// TestWorktreeRemove_RetainedIdleSharedDelegate_ForceRetiresIt covers #1610: a
+// lane that hosted the caller's own shared-workspace delegates (the default
+// isolation, no lane of their own) could never be removed. The retained-idle
+// children were reported honestly as blockers, but neither the dispose hint nor
+// remove's force cascade could resolve them, because resolution only knew
+// worktree-isolated delegates. Force now retires exactly those children —
+// owned, retained-idle, shared-workspace, recorded working directory under the
+// lane — and closes their durable resumability before tearing the process down.
+func TestWorktreeRemove_RetainedIdleSharedDelegate_ForceRetiresIt(t *testing.T) {
+	t.Parallel()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+
+	child := newSession(t, withDir(nested), withConfig(worktreeTestSessionConfig()))
+	delegateID := seedRetainedSharedDelegateAtPath(t, r.s, child, nested)
+
+	_, err = r.removeOp(t, map[string]any{"name": "lane", "force": false})
+	if err == nil {
+		t.Fatal("expected remove to be refused by the retained idle shared delegate")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, child.id) {
+		t.Errorf("refusal should name the blocker %q, got: %v", child.id, msg)
+	}
+	if !strings.Contains(msg, "force") {
+		t.Errorf("refusal should point at the force cascade, got: %v", msg)
+	}
+	if strings.Contains(msg, "op=dispose") {
+		t.Errorf("a shared-workspace child has no lane to dispose; got: %v", msg)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("lane should remain after refusal: %v", err)
+	}
+
+	res, err = r.removeOp(t, map[string]any{"name": "lane", "force": true})
+	if err != nil {
+		t.Fatalf("force remove of a lane with a retained idle shared delegate: %v", err)
+	}
+	if r.s.subagents.get(child.id) != nil {
+		t.Fatal("retained shared-workspace subagent stayed tracked after the force cascade")
+	}
+	aggregate := delegateAggregateSnapshot(t, r.s.delegateController, delegateID)
+	if aggregate.Resumable || aggregate.NotResumableReason == "" {
+		t.Fatalf("shared delegate after lane removal = %#v, want permanently closed with %q", aggregate, sharedWorkspaceLaneRemovalReason)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("lane still present after the force cascade")
+	}
+	if warning, _ := res["warning"].(string); warning == "" {
+		t.Fatal("remove result carries no warning for the retired shared-workspace child")
+	}
+}
+
+// newSharedRetainedLane builds a clean lane with one retained-idle shared
+// delegate whose working directory is under it.
+func newSharedRetainedLane(t *testing.T) (*wtRepo, string, *Session, string) {
+	t.Helper()
+	r := newScriptedLaneRepo(t).wt()
+	res, err := r.create(t, map[string]any{"name": "lane"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	path := res["path"].(string)
+	nested := filepath.Join(path, "nested")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatalf("mkdir nested: %v", err)
+	}
+	if _, err := r.exitOp(t); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+	child := newSession(t, withDir(nested), withConfig(worktreeTestSessionConfig()))
+	delegateID := seedRetainedSharedDelegateAtPath(t, r.s, child, nested)
+	return r, path, child, delegateID
+}
+
+// TestWorktreeRemove_RetainedIdleSharedDelegate_ArmedWatchRefusesRetirement
+// mirrors the isolated-delegate disposal guard: closing the receiver while an
+// armed or pending watch still targets it leaves a registration that outlives
+// the child and fails its later deliveries.
+func TestWorktreeRemove_RetainedIdleSharedDelegate_ArmedWatchRefusesRetirement(t *testing.T) {
+	t.Parallel()
+	r, path, child, delegateID := newSharedRetainedLane(t)
+	key := watchKey{
+		VisibleSessionID:   r.s.id,
+		Target:             "job_source",
+		SendTo:             watch.StableReceiverTarget,
+		ReceiverSessionID:  child.id,
+		ReceiverDelegateID: delegateID,
+	}
+	cfg := &watchConfig{
+		watchID:            "w1",
+		target:             "job_source",
+		send:               &watch.Send{To: watch.StableReceiverTarget},
+		receiverSessionID:  child.id,
+		receiverDelegateID: delegateID,
+		stableReceiver:     true,
+	}
+	r.s.jobManager.mu.Lock()
+	r.s.jobManager.watches.Put(key, cfg)
+	r.s.jobManager.mu.Unlock()
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane", "force": true}); err == nil {
+		t.Fatal("remove retired a shared-workspace child that was the target of an armed watch")
+	}
+	if r.s.subagents.get(child.id) == nil {
+		t.Fatal("watched shared-workspace child was retired")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("lane was removed while its child was watched: %v", err)
+	}
+	aggregate := delegateAggregateSnapshot(t, r.s.delegateController, delegateID)
+	if !aggregate.Resumable {
+		t.Fatal("watched shared-workspace child had its resumability closed")
+	}
+
+	r.s.jobManager.mu.Lock()
+	r.s.jobManager.watches.Remove(key)
+	r.s.jobManager.mu.Unlock()
+	if _, err := r.removeOp(t, map[string]any{"name": "lane", "force": true}); err != nil {
+		t.Fatalf("remove after clearing the watch: %v", err)
+	}
+	if r.s.subagents.get(child.id) != nil {
+		t.Fatal("shared-workspace child stayed tracked after the watch was cleared")
+	}
+}
+
+// TestWorktreeRemove_RetainedIdleSharedDelegate_CompetingActivityRefused pins
+// the disposal gate at the point of effect: a notification drive or finalizer
+// that started after the live-work scan must refuse retirement rather than be
+// torn down underneath. The gate is acquired atomically with the quiescence
+// check, so the refusal holds for both states.
+func TestWorktreeRemove_RetainedIdleSharedDelegate_CompetingActivityRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		set  func(*subagent)
+	}{
+		{"notification drive", func(sub *subagent) { sub.driving = true }},
+		{"finalizer", func(sub *subagent) { sub.finalizing = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, path, child, delegateID := newSharedRetainedLane(t)
+			sub := r.s.subagents.get(child.id)
+			if sub == nil {
+				t.Fatal("shared child was not tracked")
+			}
+			sub.mu.Lock()
+			tc.set(sub)
+			sub.mu.Unlock()
+
+			if err := r.s.retireRetainedSharedChild(context.Background(), path, child.id); err == nil {
+				t.Fatalf("retirement proceeded while a %s was in flight", tc.name)
+			}
+			if r.s.subagents.get(child.id) == nil {
+				t.Fatalf("child was retired while a %s was in flight", tc.name)
+			}
+			aggregate := delegateAggregateSnapshot(t, r.s.delegateController, delegateID)
+			if !aggregate.Resumable {
+				t.Fatalf("child resumability closed while a %s was in flight", tc.name)
+			}
+
+			sub.mu.Lock()
+			sub.driving, sub.finalizing = false, false
+			sub.mu.Unlock()
+			if err := r.s.retireRetainedSharedChild(context.Background(), path, child.id); err != nil {
+				t.Fatalf("retirement after the %s settled: %v", tc.name, err)
+			}
+			if r.s.subagents.get(child.id) != nil {
+				t.Fatalf("child stayed tracked after the %s settled", tc.name)
+			}
+		})
+	}
+}
+
+// seedRetainedSharedDelegateAtPath seeds a durable shared-workspace delegate
+// descriptor for child and tracks the child as its resident retained subagent,
+// the production shape liveWorkUnder reports: a child whose recorded working
+// directory is under the lane, with no isolation lane of its own.
+func seedRetainedSharedDelegateAtPath(t *testing.T, s *Session, child *Session, path string) (delegateID string) {
+	t.Helper()
+	c := s.delegateController
+	delegateID = c.newDelegateID()
+	descriptor := delegatestore.Descriptor{
+		ChildSessionID:   child.id,
+		TranscriptRef:    bucketref.RefFor("", child.id),
+		OwnerSessionID:   s.id,
+		VisibleSessionID: s.id,
+		Task:             "shared retained fixture",
+		AgentType:        "default",
+		ToolNameCeiling:  []string{"communicate"},
+		WorkingDir:       path,
+		LocalEnvPolicy:   "default",
+		Resumable:        true,
+	}
+	c.mu.Lock()
+	_, err := c.appendLocked(delegatestore.Event{
+		Kind:       delegatestore.EventDelegateCreated,
+		DelegateID: delegateID,
+		Created:    &delegatestore.DelegateCreated{Descriptor: descriptor},
+	})
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("append shared delegate: %v", err)
+	}
+	child.owningDelegateID = delegateID
+	s.subagents.track(&subagent{id: child.id, sess: child, stableDescriptor: &descriptor})
+	return delegateID
+}
+
+type scriptedWorktreeEntry struct {
+	path       string
+	branch     string
+	head       string
+	lockReason string
+	managed    bool
+}
+
+// scriptedWorktreeGit is a deliberately small semantic model of the Git
+// commands reached by the create/switch/exit/list lifecycle. Unsupported
+// argv fail loudly so adding a new production command cannot silently turn the
+// harness into a permissive mock.
+type scriptedWorktreeGit struct {
+	// mu serializes run so concurrent callers see a consistent model: a
+	// session's close can sweep lane residue while an op it refused is still
+	// rolling its own git changes back. Real git does not queue the loser of
+	// such an overlap — it fails it with a lock-exists error — so this is a
+	// stand-in for that exclusion, not a model of it.
+	mu          sync.Mutex
+	root        string
+	branches    map[string]string
+	entries     map[string]*scriptedWorktreeEntry
+	calls       [][]string
+	failNextAdd bool
+}
+
+func newScriptedWorktreeGit(root string) *scriptedWorktreeGit {
+	return &scriptedWorktreeGit{
+		root:     root,
+		branches: map[string]string{"main": "base-sha"},
+		entries:  make(map[string]*scriptedWorktreeEntry),
+	}
+}
+
+func (g *scriptedWorktreeGit) entry(path string) *scriptedWorktreeEntry {
+	return g.entries[filepath.Clean(path)]
+}
+
+func (g *scriptedWorktreeGit) run(args ...string) (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.calls = append(g.calls, append([]string(nil), args...))
+
+	switch {
+	case scriptedArgs(args, "version"):
+		return "git version 2.45.0\n", nil
+	case len(args) == 3 && args[0] == "check-ref-format" && args[1] == "--branch":
+		// Only evener's own ValidateName is modeled here. Git's additional
+		// reserved-name rules (HEAD, "@", ".lock" suffixes, …) are NOT modeled:
+		// a test that exists to prove real git rejects such a name must use the
+		// real-git harness, or it would be asserting against this fake's
+		// hardcoding rather than against git.
+		if worktree.ValidateName(args[2]) != nil {
+			return "", fmt.Errorf("scripted git: invalid branch %q", args[2])
+		}
+		return "", nil
+	case len(args) == 4 && args[0] == "show-ref" && args[1] == "--verify" && args[2] == "--quiet":
+		name := strings.TrimPrefix(args[3], "refs/heads/")
+		if _, ok := g.branches[name]; !ok {
+			return "", fmt.Errorf("scripted git: branch %q does not exist", name)
+		}
+		return "", nil
+	case len(args) >= 2 && args[0] == "worktree":
+		return g.runWorktree(args)
+	case len(args) >= 3 && args[0] == "-C":
+		return g.runAtPath(args)
+	case len(args) == 3 && args[0] == "rev-parse" && args[1] == "--verify":
+		return g.resolveRef(args[2])
+	case len(args) == 2 && args[0] == "rev-parse":
+		// Bare `rev-parse <ref>`: the form used to read a branch tip whose
+		// worktree is already gone. Resolution is the same as --verify.
+		return g.resolveRef(args[1])
+	case len(args) == 3 && args[0] == "for-each-ref":
+		return g.forEachRef(args[2]), nil
+	case len(args) == 4 && args[0] == "merge-base" && args[1] == "--is-ancestor",
+		len(args) == 4 && args[0] == "cherry":
+		// Ancestry and patch-equivalence are verdicts over a commit graph the
+		// model does not have. An unconditional success here reads as "merged"
+		// for every lane, which satisfies a merged-outcome assertion without
+		// the production predicate being exercised.
+		return "", scriptedUnmodeledVerdict(args)
+	case len(args) == 3 && args[0] == "branch" && args[1] == "-D":
+		if args[2] == "main" {
+			return "", errors.New("scripted git: refusing to delete main")
+		}
+		if _, ok := g.branches[args[2]]; !ok {
+			return "", fmt.Errorf("scripted git: branch %q does not exist", args[2])
+		}
+		delete(g.branches, args[2])
+		return "", nil
+	default:
+		return "", fmt.Errorf("scripted git: unsupported argv %q", args)
+	}
+}
+
+// scriptedUnmodeledVerdict reports a command whose answer is a git verdict the
+// model has no state to derive — merge state or working-tree dirtiness. It
+// errors instead of answering so an assertion that depends on the verdict
+// fails loudly, per docs/developing-evener/testing.md's rule that the model never stubs the
+// specific answer an assertion is looking for.
+// sawCommand reports whether any recorded argv starts with prefix.
+func (g *scriptedWorktreeGit) sawCommand(prefix ...string) bool {
+	for _, call := range g.calls {
+		if len(call) < len(prefix) {
+			continue
+		}
+		if scriptedArgs(call[:len(prefix)], prefix...) {
+			return true
+		}
+	}
+	return false
+}
+
+func scriptedUnmodeledVerdict(args []string) error {
+	return fmt.Errorf("scripted git: %q is a verdict the model does not derive; assert it on the real-git harness", args)
+}
+
+func scriptedArgs(got []string, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (g *scriptedWorktreeGit) runWorktree(args []string) (string, error) {
+	if scriptedArgs(args, "worktree", "list", "--porcelain") {
+		return g.porcelain(), nil
+	}
+	if len(args) == 10 && args[1] == "add" && args[2] == "--lock" && args[3] == "--reason" && args[5] == "-b" && args[7] == "--" {
+		return g.add(args[4], args[6], args[8], args[9])
+	}
+	if len(args) == 5 && args[1] == "lock" && args[2] == "--reason" {
+		entry := g.entry(args[4])
+		if entry == nil {
+			return "", fmt.Errorf("scripted git: lock target %q does not exist", args[4])
+		}
+		// Not modeled: real git refuses to lock an already-locked worktree
+		// ("already locked"); this overwrites the reason. No test relies on
+		// the refusal, and one that needs it must use the real-git harness.
+		entry.lockReason = args[3]
+		return "", nil
+	}
+	if len(args) == 3 && args[1] == "unlock" {
+		entry := g.entry(args[2])
+		if entry == nil {
+			return "", fmt.Errorf("scripted git: unlock target %q does not exist", args[2])
+		}
+		entry.lockReason = ""
+		return "", nil
+	}
+	if len(args) >= 4 && args[1] == "remove" {
+		path := filepath.Clean(args[len(args)-1])
+		if _, ok := g.entries[path]; !ok {
+			return "", fmt.Errorf("scripted git: remove target %q does not exist", path)
+		}
+		if err := os.RemoveAll(path); err != nil {
+			return "", err
+		}
+		delete(g.entries, path)
+		return "", nil
+	}
+	if scriptedArgs(args, "worktree", "prune") {
+		return "", nil
+	}
+	return "", fmt.Errorf("scripted git: unsupported worktree argv %q", args)
+}
+
+func (g *scriptedWorktreeGit) add(lockReason, name, path, baseSHA string) (string, error) {
+	if g.failNextAdd {
+		g.failNextAdd = false
+		return "", errors.New("scripted git: injected worktree add failure")
+	}
+	path = filepath.Clean(path)
+	if _, exists := g.branches[name]; exists {
+		return "", fmt.Errorf("scripted git: branch %q already exists", name)
+	}
+	if _, exists := g.entries[path]; exists {
+		return "", fmt.Errorf("scripted git: worktree %q already exists", path)
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		return "", err
+	}
+	id := strings.NewReplacer("/", "-", "\\", "-").Replace(name)
+	gitDir := filepath.Join(g.root, ".git", "worktrees", id)
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(path, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		return "", err
+	}
+	// The entry points back at its worktree, as git writes it.
+	if err := os.WriteFile(filepath.Join(gitDir, "gitdir"), []byte(filepath.Join(path, ".git")+"\n"), 0o644); err != nil {
+		return "", err
+	}
+	g.branches[name] = baseSHA
+	g.entries[path] = &scriptedWorktreeEntry{path: path, branch: name, head: baseSHA, lockReason: lockReason, managed: true}
+	return "", nil
+}
+
+func (g *scriptedWorktreeGit) runAtPath(args []string) (string, error) {
+	path := filepath.Clean(args[1])
+	branch, head, ok := g.pathState(path)
+	if !ok {
+		return "", fmt.Errorf("scripted git: path %q is not a worktree", path)
+	}
+
+	switch {
+	case len(args) == 6 && args[2] == "rev-parse" && args[3] == "--verify" && args[4] == "--quiet":
+		return g.resolveAtPath(path, strings.TrimSuffix(args[5], "^{commit}"))
+	case len(args) == 4 && args[2] == "rev-parse" && args[3] == "HEAD":
+		return head + "\n", nil
+	case len(args) == 6 && args[2] == "symbolic-ref" && args[3] == "--quiet" && args[4] == "--short" && args[5] == "HEAD":
+		return branch + "\n", nil
+	case len(args) == 5 && args[2] == "status" && args[3] == "--porcelain=v1" && args[4] == "--untracked-files=all":
+		return g.porcelainStatus(path)
+	case len(args) == 5 && args[2] == "rev-list" && args[3] == "--count":
+		return "", scriptedUnmodeledVerdict(args)
+	default:
+		return "", fmt.Errorf("scripted git: unsupported -C argv %q", args)
+	}
+}
+
+// porcelainStatus derives the porcelain status of a worktree from its real
+// directory: the model never commits, so every file present other than git's
+// own `.git` pointer is untracked. Dirtiness is read from state the model
+// actually has instead of being answered with a constant clean, so a test that
+// writes a file into a lane now gets a genuinely dirty verdict.
+//
+// Only untracked files are derived. Modified and staged tracked files remain
+// unmodeled — an assertion that needs either belongs on the real-git harness.
+func (g *scriptedWorktreeGit) porcelainStatus(path string) (string, error) {
+	var lines []string
+	err := filepath.WalkDir(path, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if p != path && d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == ".git" && filepath.Dir(p) == path {
+			return nil
+		}
+		rel, relErr := filepath.Rel(path, p)
+		if relErr != nil {
+			return relErr
+		}
+		lines = append(lines, "?? "+filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("scripted git: status %s: %w", path, err)
+	}
+	if len(lines) == 0 {
+		return "", nil
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+func (g *scriptedWorktreeGit) pathState(path string) (branch, head string, ok bool) {
+	if path == g.root {
+		return "main", g.branches["main"], true
+	}
+	entry := g.entry(path)
+	if entry == nil {
+		return "", "", false
+	}
+	return entry.branch, entry.head, true
+}
+
+func (g *scriptedWorktreeGit) resolveAtPath(path, ref string) (string, error) {
+	_, head, ok := g.pathState(path)
+	if !ok {
+		return "", fmt.Errorf("scripted git: unknown path %q", path)
+	}
+	if ref == "HEAD" {
+		return head + "\n", nil
+	}
+	return g.resolveRef(ref)
+}
+
+func (g *scriptedWorktreeGit) resolveRef(ref string) (string, error) {
+	ref = strings.TrimPrefix(ref, "refs/heads/")
+	if sha, ok := g.branches[ref]; ok {
+		return sha + "\n", nil
+	}
+	if ref == "base-sha" {
+		return ref + "\n", nil
+	}
+	return "", fmt.Errorf("scripted git: ref %q does not exist", ref)
+}
+
+// forEachRef answers the pattern forms evener reaches: an exact refs/heads/<name>
+// (the branch-existence probe) from the model's own ref set. Remote-tracking
+// patterns are not modeled and match nothing.
+func (g *scriptedWorktreeGit) forEachRef(pattern string) string {
+	name, ok := strings.CutPrefix(pattern, "refs/heads/")
+	if !ok {
+		return ""
+	}
+	if _, exists := g.branches[name]; exists {
+		return "refs/heads/" + name + "\n"
+	}
+	return ""
+}
+
+func (g *scriptedWorktreeGit) porcelain() string {
+	paths := make([]string, 0, len(g.entries))
+	for path := range g.entries {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+
+	var b strings.Builder
+	b.WriteString("worktree ")
+	b.WriteString(g.root)
+	b.WriteString("\nHEAD ")
+	b.WriteString(g.branches["main"])
+	b.WriteString("\nbranch refs/heads/main\n\n")
+	for _, path := range paths {
+		entry := g.entries[path]
+		b.WriteString("worktree ")
+		b.WriteString(entry.path)
+		b.WriteString("\nHEAD ")
+		b.WriteString(entry.head)
+		b.WriteString("\nbranch refs/heads/")
+		b.WriteString(entry.branch)
+		b.WriteByte('\n')
+		if entry.lockReason != "" {
+			b.WriteString("locked ")
+			b.WriteString(entry.lockReason)
+			b.WriteByte('\n')
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func (h *scriptedWorktreeSession) managedPath(name string) string {
+	return filepath.Join(h.s.currentStateDir(), "worktrees", resolvedProjectID(h.t, h.s.currentEnv(), h.root), filepath.FromSlash(name))
+}
+
+func (h *scriptedWorktreeSession) metaDir() string {
+	return worktree.MetaDir(filepath.Dir(h.managedPath("placeholder")))
+}
+
+func (h *scriptedWorktreeSession) addExternal(name string) string {
+	h.t.Helper()
+	path := filepath.Join(h.root, "external-"+name)
+	if h.git.entry(path) != nil {
+		return path
+	}
+	if _, exists := h.git.branches[name]; exists {
+		h.t.Fatalf("scripted external branch %q already exists", name)
+	}
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		h.t.Fatalf("create external worktree %q: %v", path, err)
+	}
+	gitDir := filepath.Join(h.root, ".git", "worktrees", "external-"+name)
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		h.t.Fatalf("create external git dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(path, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		h.t.Fatalf("write external .git pointer: %v", err)
+	}
+	h.git.branches[name] = "base-sha"
+	h.git.entries[filepath.Clean(path)] = &scriptedWorktreeEntry{
+		path: filepath.Clean(path), branch: name, head: "base-sha", managed: false,
+	}
+	return filepath.Clean(path)
+}
+
+func (h *scriptedWorktreeSession) hasRestoreEnv() bool {
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	return h.s.worktree.RestoreEnv() != nil
+}
+
+func (h *scriptedWorktreeSession) exitToRoot(t *testing.T) {
+	t.Helper()
+	if !h.hasRestoreEnv() {
+		h.requireAtRoot(t)
+		return
+	}
+	if _, err := h.exec(map[string]any{"operation": "exit"}); err != nil {
+		t.Fatalf("exit to root: %v", err)
+	}
+	h.requireAtRoot(t)
+}
+
+func (h *scriptedWorktreeSession) requireNoSidecar(t *testing.T, name string) {
+	t.Helper()
+	if _, err := worktree.ReadSidecar(h.metaDir(), name); !os.IsNotExist(err) {
+		t.Fatalf("sidecar %q survived an aborted create: %v", name, err)
+	}
+}
+
+func scriptedCreate(t *testing.T, h *scriptedWorktreeSession, name string) string {
+	t.Helper()
+	out, err := h.exec(map[string]any{"operation": "create", "name": name})
+	if err != nil {
+		t.Fatalf("create %q: %v", name, err)
+	}
+	path, ok := out["path"].(string)
+	if !ok || path == "" {
+		t.Fatalf("create %q path = %#v", name, out["path"])
+	}
+	if out["branch"] != name {
+		t.Fatalf("create %q branch = %#v", name, out["branch"])
+	}
+	return path
+}
+
+type worktreeFaultMergeMode uint8
+
+const (
+	worktreeFaultMerged worktreeFaultMergeMode = iota
+	worktreeFaultUnmerged
+	worktreeFaultCherry
+	worktreeFaultMergeError
+)
+
+type worktreeFaults struct {
+	git *scriptedWorktreeGit
+
+	dirty       map[string]string
+	statusErr   map[string]error
+	headErr     map[string]error
+	ahead       map[string]string
+	deleteErr   map[string]error
+	lockErr     map[string]error
+	unlockErr   map[string]error
+	removeErr   map[string]error
+	refErr      map[string]error
+	checkRefErr map[string]error
+	versionErr  error
+
+	symbolicRefErr map[string]error
+	pruneErr       error
+
+	listErr    error
+	listAppend string
+	mergeMode  worktreeFaultMergeMode
+}
+
+func newWorktreeFaultSession(t *testing.T) (*scriptedWorktreeSession, *worktreeFaults) {
+	t.Helper()
+	h := newScriptedWorktreeSession(t)
+	faults := &worktreeFaults{
+		git:         h.git,
+		dirty:       make(map[string]string),
+		statusErr:   make(map[string]error),
+		headErr:     make(map[string]error),
+		ahead:       make(map[string]string),
+		deleteErr:   make(map[string]error),
+		lockErr:     make(map[string]error),
+		unlockErr:   make(map[string]error),
+		removeErr:   make(map[string]error),
+		refErr:      make(map[string]error),
+		checkRefErr: make(map[string]error),
+
+		symbolicRefErr: make(map[string]error),
+	}
+	h.s.cfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {
+		return faults.run
+	}
+	return h, faults
+}
+
+func (f *worktreeFaults) run(args ...string) (string, error) {
+	if scriptedArgs(args, "version") && f.versionErr != nil {
+		f.record(args)
+		return "", f.versionErr
+	}
+	if len(args) == 3 && args[0] == "check-ref-format" && args[1] == "--branch" {
+		if err := f.checkRefErr[args[2]]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if scriptedArgs(args, "worktree", "list", "--porcelain") {
+		f.record(args)
+		if f.listErr != nil {
+			return "", f.listErr
+		}
+		return f.git.porcelain() + f.listAppend, nil
+	}
+	if len(args) >= 4 && args[0] == "worktree" && args[1] == "remove" {
+		path := filepath.Clean(args[len(args)-1])
+		if err := f.removeErr[path]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if scriptedArgs(args, "worktree", "prune") && f.pruneErr != nil {
+		f.record(args)
+		return "", f.pruneErr
+	}
+	if len(args) == 5 && args[0] == "worktree" && args[1] == "lock" && args[2] == "--reason" {
+		path := filepath.Clean(args[4])
+		if err := f.lockErr[path]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" {
+		path := filepath.Clean(args[2])
+		if err := f.unlockErr[path]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if len(args) == 3 && args[0] == "branch" && args[1] == "-D" {
+		if err := f.deleteErr[args[2]]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if len(args) == 3 && args[0] == "rev-parse" && args[1] == "--verify" {
+		name := strings.TrimPrefix(args[2], "refs/heads/")
+		if err := f.refErr[name]; err != nil {
+			f.record(args)
+			return "", err
+		}
+	}
+	if len(args) >= 4 && args[0] == "-C" {
+		path := filepath.Clean(args[1])
+		if len(args) == 6 && args[2] == "symbolic-ref" && args[3] == "--quiet" && args[4] == "--short" && args[5] == "HEAD" {
+			if err := f.symbolicRefErr[path]; err != nil {
+				f.record(args)
+				return "", err
+			}
+		}
+		if len(args) == 5 && args[2] == "status" && args[3] == "--porcelain=v1" && args[4] == "--untracked-files=all" {
+			if err := f.statusErr[path]; err != nil {
+				f.record(args)
+				return "", err
+			}
+			if out, ok := f.dirty[path]; ok {
+				f.record(args)
+				return out, nil
+			}
+		}
+		if len(args) == 4 && args[2] == "rev-parse" && args[3] == "HEAD" {
+			if err := f.headErr[path]; err != nil {
+				f.record(args)
+				return "", err
+			}
+		}
+		if len(args) == 5 && args[2] == "rev-list" && args[3] == "--count" {
+			if out, ok := f.ahead[path]; ok {
+				f.record(args)
+				return out, nil
+			}
+		}
+	}
+	if len(args) == 4 && args[0] == "merge-base" && args[1] == "--is-ancestor" {
+		switch f.mergeMode {
+		case worktreeFaultUnmerged, worktreeFaultCherry:
+			f.record(args)
+			return "", scriptedGitExitError("not an ancestor")
+		case worktreeFaultMergeError:
+			f.record(args)
+			return "", errors.New("scripted merge-base failure")
+		default: // worktreeFaultMerged: an ancestor, the pre-bc1e4a064 unconditional
+			// answer this zero-value mode's name promises. bc1e4a064 hardened the
+			// raw scripted model to refuse this verdict outright ("no test reaches
+			// them today"), so a caller that falls through to it now gets an
+			// unmodeled-verdict error instead of the merged result this mode
+			// exists to script.
+			f.record(args)
+			return "", nil
+		}
+	}
+	if len(args) == 4 && args[0] == "cherry" {
+		switch f.mergeMode {
+		case worktreeFaultUnmerged:
+			f.record(args)
+			return "+ unmatched\n", nil
+		case worktreeFaultCherry:
+			f.record(args)
+			return "- equivalent\n", nil
+		case worktreeFaultMergeError:
+			f.record(args)
+			return "", errors.New("scripted cherry failure")
+		default: // worktreeFaultMerged: same pre-bc1e4a064 unconditional answer.
+			f.record(args)
+			return "", nil
+		}
+	}
+	return f.git.run(args...)
+}
+
+func (f *worktreeFaults) record(args []string) {
+	f.git.calls = append(f.git.calls, append([]string(nil), args...))
+}
+
+func worktreeFaultWriteSidecar(t *testing.T, h *scriptedWorktreeSession, name, base string, removed bool, tipAtRemoval string, old bool) {
+	t.Helper()
+	metaDir := h.metaDir()
+	if err := os.MkdirAll(metaDir, 0o755); err != nil {
+		t.Fatalf("mkdir sidecar metadata: %v", err)
+	}
+	sc := worktree.Sidecar{
+		Name:            name,
+		Branch:          name,
+		BaseSHA:         base,
+		MergeTarget:     "main",
+		OriginalRoot:    h.root,
+		CreatorSession:  h.s.id,
+		WorktreeRemoved: removed,
+		TipSHAAtRemoval: tipAtRemoval,
+		CreatedAt:       "2026-01-01T00:00:00Z",
+	}
+	if err := worktree.WriteSidecarExcl(metaDir, name, sc); err != nil {
+		t.Fatalf("write sidecar %q: %v", name, err)
+	}
+	if old {
+		path := filepath.Join(metaDir, worktree.EncodeSidecarName(name)+".json")
+		then := time.Now().Add(-worktree.ReconcileGrace - time.Second)
+		if err := os.Chtimes(path, then, then); err != nil {
+			t.Fatalf("age sidecar %q: %v", name, err)
+		}
+	}
+}
+
+func worktreeFaultEntries(t *testing.T, out map[string]any, key string) []map[string]any {
+	t.Helper()
+	entries, ok := out[key].([]map[string]any)
+	if !ok {
+		t.Fatalf("%s entries = %T, want []map[string]any", key, out[key])
+	}
+	return entries
+}
+
+func worktreeFaultEntryHas(entries []map[string]any, name, reasonPart string) bool {
+	for _, entry := range entries {
+		if entry["name"] != name {
+			continue
+		}
+		return reasonPart == "" || strings.Contains(fmt.Sprint(entry["reason"]), reasonPart)
+	}
+	return false
 }

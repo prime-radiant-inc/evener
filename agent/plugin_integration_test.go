@@ -1,11 +1,15 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,16 +20,23 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/mcp"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/skill"
+	"primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/internal/plugins"
 	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
+	_ "primeradiant.com/evener/llm/providers/all"
 	"primeradiant.com/evener/llm/registry"
+
+	"github.com/spf13/afero"
 )
 
 // --- initPlugins tests ---
@@ -1625,4 +1636,891 @@ func coordinatorWorkflowAgentForTest(t *testing.T, name string) plugin.Agent {
 		t.Fatalf("missing coordinator-workflow agent %q", name)
 	}
 	return agent
+}
+
+// availableAgentEntriesForTest returns the available-agents entries a root
+// session builds for agents. allowance >= 0 overrides the session's
+// delegation allowance; allowedTools, when set, restricts its tool surface.
+func availableAgentEntriesForTest(t *testing.T, agents map[string]plugin.Agent, allowance int, allowedTools []string) []agentEntry {
+	t.Helper()
+	_, entries := availableAgentSessionForTest(t, agents, allowance, allowedTools)
+	return entries
+}
+
+// availableAgentSessionForTest is availableAgentEntriesForTest returning the
+// session as well, for a test that must read a role's capabilities from the
+// delegate schema — the single source — rather than from the prompt roster,
+// which no longer carries a tool list.
+func availableAgentSessionForTest(t *testing.T, agents map[string]plugin.Agent, allowance int, allowedTools []string) (*Session, []agentEntry) {
+	t.Helper()
+	cfg := SessionConfig{AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md")}
+	cfg.spawn.allowedToolNames = append([]string(nil), allowedTools...)
+	sess := newSession(t, withDir(t.TempDir()), withConfig(cfg))
+	if allowance >= 0 {
+		sess.mu.Lock()
+		sess.delegationAllowance = allowance
+		sess.mu.Unlock()
+	}
+	sess.plugins.agents = make(map[string]plugin.Agent, len(agents))
+	maps.Copy(sess.plugins.agents, agents)
+	data, _ := sess.buildPromptData(sess.currentEnv())
+	return sess, data.AvailableAgents
+}
+
+// depthOneSubagentForTest builds a depth-1 child session with the given
+// delegation allowance and, when allowedTools is set, that tool surface.
+func depthOneSubagentForTest(t *testing.T, allowance int, allowedTools []string) *Session {
+	t.Helper()
+	cfg := SessionConfig{
+		StateDir:      t.TempDir(),
+		AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+	}
+	cfg.spawn.depth = 1
+	cfg.spawn.parentSessionID = "parent-session"
+	cfg.spawn.delegationAllowance = allowance
+	cfg.spawn.allowedToolNames = append([]string(nil), allowedTools...)
+	sess := newSession(t, withDir(t.TempDir()), withConfig(cfg))
+	if sess.depth == 0 {
+		t.Fatal("expected a depth > 0 subagent session, got depth 0")
+	}
+	return sess
+}
+
+// TestSubagentPromptStatesAllowance pins spec §5 as typed inputs: a child with
+// allowance > 0 can delegate and carries its allowance; a leaf cannot.
+func TestSubagentPromptStatesAllowance(t *testing.T) {
+	t.Parallel()
+	granting := depthOneSubagentForTest(t, 2, nil)
+	if data, _ := granting.buildPromptData(granting.env); !data.CanDelegate || data.DelegationAllowance != 2 {
+		t.Errorf("allowance-2 child: CanDelegate=%v DelegationAllowance=%d, want true and 2", data.CanDelegate, data.DelegationAllowance)
+	}
+	leaf := depthOneSubagentForTest(t, 0, nil)
+	if data, _ := leaf.buildPromptData(leaf.env); data.CanDelegate {
+		t.Error("allowance-0 child: CanDelegate = true, want false")
+	}
+}
+
+func TestSubagentPromptSuppressesDelegationWhenToolsUnavailable(t *testing.T) {
+	t.Parallel()
+	sess := depthOneSubagentForTest(t, 1, []string{"communicate", "delegate", "job_watch"})
+	if data, _ := sess.buildPromptData(sess.env); data.CanDelegate {
+		t.Fatal("CanDelegate = true with an incomplete delegation tool surface, want false")
+	}
+}
+
+func TestUntypedDelegatingSubagentUsesDelegatingRolePrompt(t *testing.T) {
+	t.Parallel()
+	client := llm.NewClient()
+	childPromptSeen := make(chan string, 1)
+	client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		var childPrompt string
+		for _, msg := range req.Messages {
+			if msg.Role == llm.RoleSystem {
+				childPrompt = msg.Text()
+				break
+			}
+		}
+		childPromptSeen <- childPrompt
+		return agenttest.FinalResponse("done")
+	}))
+
+	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
+		MaxSubagentDepth: 3,
+		StateDir:         t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer sess.Close()
+
+	res := sess.createDelegate(context.Background(), delegateArgs{
+		Task:                "coordinate follow-up work",
+		DelegationAllowance: new(1),
+	})
+	if res.Err != nil {
+		t.Fatalf("createDelegate: %v", res.Err)
+	}
+	var childPrompt string
+	select {
+	case childPrompt = <-childPromptSeen:
+	case <-time.After(30 * time.Second):
+		t.Fatal("delegate child never requested a model turn")
+	}
+	if !strings.Contains(childPrompt, "You may delegate scoped subwork") {
+		t.Fatalf("delegating untyped child prompt missing delegating role guidance:\n%s", childPrompt)
+	}
+	if strings.Contains(childPrompt, "Do NOT try to spawn further subagents") {
+		t.Fatalf("delegating untyped child prompt used leaf role guidance:\n%s", childPrompt)
+	}
+}
+
+func TestAvailableAgentsSection_NoAgents(t *testing.T) {
+	t.Parallel()
+	if got := availableAgentEntriesForTest(t, nil, -1, nil); len(got) != 0 {
+		t.Errorf("available agents = %+v, want none", got)
+	}
+}
+
+func TestAvailableAgentsSection_WithAgents(t *testing.T) {
+	t.Parallel()
+	agents := map[string]plugin.Agent{
+		"my-plugin:reviewer": {
+			Name:        "reviewer",
+			Description: "Reviews code for quality",
+			PluginName:  "my-plugin",
+			Tools:       []string{"read_file", "grep"},
+			Tasks: []task.TaskTemplate{
+				{Title: "Review deliverable", Prompt: "Read the deliverable and compare it to the spec."},
+				{Title: "Report findings", Prompt: "Report the findings.", Insert: "parent_tasks"},
+			},
+		},
+		"my-plugin:tester": {Name: "tester", Description: "Generates test cases", PluginName: "my-plugin"},
+	}
+	sess, entries := availableAgentSessionForTest(t, agents, -1, nil)
+	byName := make(map[string]agentEntry, len(entries))
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+	reviewer, ok := byName["my-plugin:reviewer"]
+	if !ok || reviewer.Description != "Reviews code for quality" {
+		t.Fatalf("reviewer entry = %+v (present %v)", reviewer, ok)
+	}
+	if tester, ok := byName["my-plugin:tester"]; !ok || tester.Description != "Generates test cases" {
+		t.Fatalf("tester entry = %+v (present %v)", tester, ok)
+	}
+	// The reviewer's callable capabilities are stated in the delegate schema, not
+	// in the prompt roster, so assert them where the model reads them.
+	roster := sess.delegateCapabilityRoster()
+	for _, want := range []string{"my-plugin:reviewer (read-only)", "my-plugin:tester (read/write"} {
+		if !strings.Contains(roster, want) {
+			t.Errorf("capability roster = %q, want %q", roster, want)
+		}
+	}
+	if len(reviewer.TaskList) != 2 || reviewer.TaskList[0].ReplacedByParentTasks || !reviewer.TaskList[1].ReplacedByParentTasks {
+		t.Errorf("reviewer TaskList = %+v, want only the second task to insert parent tasks", reviewer.TaskList)
+	}
+}
+
+func TestAvailableAgentsSection_Sorted(t *testing.T) {
+	t.Parallel()
+	agents := map[string]plugin.Agent{
+		"z-plugin:agent": {Name: "agent", Description: "Z agent", PluginName: "z-plugin"},
+		"a-plugin:agent": {Name: "agent", Description: "A agent", PluginName: "a-plugin"},
+	}
+	entries := availableAgentEntriesForTest(t, agents, -1, nil)
+	aIdx := slices.IndexFunc(entries, func(e agentEntry) bool { return e.Name == "a-plugin:agent" })
+	zIdx := slices.IndexFunc(entries, func(e agentEntry) bool { return e.Name == "z-plugin:agent" })
+	if aIdx < 0 || zIdx < 0 {
+		t.Fatalf("expected both agents, got %+v", entries)
+	}
+	if aIdx >= zIdx {
+		t.Errorf("agents should be sorted alphabetically: a at %d, z at %d", aIdx, zIdx)
+	}
+}
+
+func TestAvailableAgentsSection_OmitsTopLevelOnlyAgents(t *testing.T) {
+	t.Parallel()
+	agents := map[string]plugin.Agent{
+		"coordinator": {Name: "coordinator", Description: "Delegates to agents", Tools: []string{"read_file", "delegate"}},
+		"reviewer":    {Name: "reviewer", Description: "Reviews work", Tools: []string{"read_file"}},
+	}
+
+	// At allowance=0 (leaf/dark) no agent types are actionable through delegate.
+	if got := availableAgentEntriesForTest(t, agents, 0, nil); len(got) != 0 {
+		t.Fatalf("available agents should be hidden at allowance=0, got %+v", got)
+	}
+	// At allowance=1 the session may still start delegates, so its roles are
+	// listed even though none of them can delegate in turn.
+	entries := availableAgentEntriesForTest(t, agents, 1, nil)
+	for _, name := range []string{"coordinator", "reviewer"} {
+		if !slices.ContainsFunc(entries, func(e agentEntry) bool { return e.Name == name }) {
+			t.Fatalf("%s should be available at allowance=1, got %+v", name, entries)
+		}
+	}
+}
+
+func TestAvailableAgentsSectionSuppressedWhenDelegationSurfaceUnavailable(t *testing.T) {
+	t.Parallel()
+	agents := map[string]plugin.Agent{
+		"reviewer": {Name: "reviewer", Description: "Reviews work", Tools: []string{"read_file"}},
+	}
+	if got := availableAgentEntriesForTest(t, agents, 1, []string{"communicate", "delegate", "job_watch"}); len(got) != 0 {
+		t.Fatalf("available agents should be hidden when the delegation surface is incomplete, got %+v", got)
+	}
+}
+
+// A session launched as a plugin-provided agent takes that agent's trimmed
+// system prompt as its role prompt. A built-in agent, an unknown agent, a
+// blank prompt and an explicit role override leave the role alone.
+func TestApplyAgentRolePromptOverride(t *testing.T) {
+	t.Parallel()
+	agents := map[string]plugin.Agent{
+		"custom":  {PluginName: "fixture", SystemPrompt: " role prompt "},
+		"blank":   {PluginName: "fixture", SystemPrompt: "  "},
+		"builtin": {PluginName: "builtin", SystemPrompt: "bundled prompt"},
+	}
+	cases := []struct {
+		name     string
+		agent    string
+		existing string
+		want     string
+	}{
+		{"plugin agent prompt is trimmed", "custom", "", "role prompt"},
+		{"blank plugin agent prompt", "blank", "", ""},
+		{"built-in agent", "builtin", "", ""},
+		{"unknown agent", "missing", "", ""},
+		{"no agent", "", "", ""},
+		{"explicit override wins", "custom", "explicit", "explicit"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := &Session{plugins: pluginState{agents: agents}}
+			s.cfg.AgentName = tc.agent
+			s.cfg.spawn.rolePromptOverride = tc.existing
+			s.applyAgentRolePromptOverride()
+			if got := s.cfg.spawn.rolePromptOverride; got != tc.want {
+				t.Fatalf("role prompt override = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// revisionGit runs only against the test's private repositories, without a
+// network or the developer's plugin store.
+func revisionGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=fixture@example.invalid", "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=fixture@example.invalid")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, output)
+	}
+}
+
+func revisionFile(t *testing.T, root, name string, data []byte, mode os.FileMode) {
+	t.Helper()
+	path := filepath.Join(root, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writePluginRevisionRepos builds the local Git source and marketplace
+// repositories for the revision fixtures and returns the plugin repository, the
+// marketplace repository, and the hook output path.
+func writePluginRevisionRepos(t *testing.T, root, skillDescription string) (pluginRepo, marketRepo, observed string) {
+	t.Helper()
+	pluginRepo = filepath.Join(root, "source")
+	revisionFile(t, pluginRepo, ".claude-plugin/plugin.json", []byte(`{"name":"widget","version":"1.0.0"}`), 0o644)
+	revisionFile(t, pluginRepo, "skills/probe/SKILL.md", []byte("---\nname: probe\ndescription: "+skillDescription+"\n---\nA-SKILL\n"), 0o644)
+	revisionFile(t, pluginRepo, "resources/companion.bin", []byte("A-COMPANION"), 0o644)
+	// This is a real local command hook, not a mocked runner. Its source lives
+	// inside the published revision, and its input is another file in that tree.
+	observed = filepath.Join(root, "hook-output")
+	script := "#!/bin/sh\ncat \"$CLAUDE_PLUGIN_ROOT/resources/companion.bin\" > \"" + observed + "\"\n"
+	revisionFile(t, pluginRepo, "scripts/probe.sh", []byte(script), 0o755)
+	revisionFile(t, pluginRepo, "hooks/hooks.json", []byte(`{"hooks":{"PreToolUse":[{"matcher":"Skill","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/scripts/probe.sh"}]}]}}`), 0o644)
+	revisionGit(t, pluginRepo, "init", "-q")
+	revisionGit(t, pluginRepo, "add", ".")
+	revisionGit(t, pluginRepo, "commit", "-qm", "A")
+	marketRepo = filepath.Join(root, "market")
+	revisionFile(t, marketRepo, ".claude-plugin/marketplace.json", []byte(`{"name":"acme","owner":{"name":"fixture"},"plugins":[{"name":"widget","source":{"source":"url","url":"`+pluginRepo+`"}}]}`), 0o644)
+	revisionGit(t, marketRepo, "init", "-q")
+	revisionGit(t, marketRepo, "add", ".")
+	revisionGit(t, marketRepo, "commit", "-qm", "catalog")
+	return pluginRepo, marketRepo, observed
+}
+
+func TestPluginRevisionSurvivesUpgradeGcAndRestore(t *testing.T) {
+	t.Parallel()
+	testPluginRevisionPreservation(t, false)
+}
+
+func TestPluginRevisionSurvivesAutomaticMigrationAndRestore(t *testing.T) {
+	t.Parallel()
+	testPluginRevisionPreservation(t, true)
+}
+
+func testPluginRevisionPreservation(t *testing.T, migrate bool) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	// Skill descriptors carry canonical paths, so the fixture root is
+	// canonical for the exact-directory comparisons below.
+	root := testfs.CanonicalTempDir(t)
+	stateDir := filepath.Join(root, "nondefault-state")
+	workspace := filepath.Join(root, "work")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := plugins.NewManager(filepath.Join(root, "plugin-store"))
+	store.Stderr = io.Discard
+	pluginRepo, marketRepo, observed := writePluginRevisionRepos(t, root, "revision fixture")
+	originalCompanion := "A-COMPANION"
+	ctx := context.Background()
+	if _, err := store.AddMarketplace(ctx, "", plugins.Source{Kind: plugins.SourceURL, URL: marketRepo}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marketplace := "acme"
+	if migrate {
+		// Reproduce an older installer's on-disk layout before any session
+		// selects A. Everything is real local Git and typed store metadata.
+		const legacy = "legacy@acme"
+		for _, dir := range []string{"marketplaces", "cache"} {
+			if err := os.Rename(filepath.Join(store.Root, dir, "acme"), filepath.Join(store.Root, dir, legacy)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mk := plugins.Marketplaces{}
+		data, err := os.ReadFile(filepath.Join(store.Root, "known_marketplaces.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &mk); err != nil {
+			t.Fatal(err)
+		}
+		ref := mk["acme"]
+		delete(mk, "acme")
+		ref.InstallLocation = filepath.Join(store.Root, "marketplaces", legacy)
+		mk[legacy] = ref
+		reg := plugins.Registry{}
+		data, err = os.ReadFile(filepath.Join(store.Root, "installed_plugins.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &reg); err != nil {
+			t.Fatal(err)
+		}
+		first.InstallPath = filepath.Join(store.Root, "cache", legacy, "widget", filepath.Base(first.InstallPath))
+		delete(reg.Plugins, "widget@acme")
+		reg.Plugins["widget@"+legacy] = []plugins.InstallEntry{first}
+		for name, value := range map[string]any{"known_marketplaces.json": mk, "installed_plugins.json": reg} {
+			data, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			revisionFile(t, store.Root, name, data, 0o644)
+		}
+		marketplace = "legacy-acme"
+	}
+	oldPath := first.InstallPath
+	oldIdentity, err := os.Stat(oldPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	profile := NewOpenAIProfile("gpt-5.2")
+	newSelectedWithFS := func(dir string, metaFS afero.Fs) *Session {
+		t.Helper()
+		s, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workspace), SessionConfig{
+			StateDir: stateDir, PluginDirs: []string{dir}, testOnly: testConfig{skipGitSnapshot: true, metaFS: metaFS},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	newSelected := func(dir string) *Session { return newSelectedWithFS(dir, nil) }
+	selected := newSelected(oldPath)
+	if err := selected.saveMeta(); err != nil {
+		t.Fatalf("save selected A: %v", err)
+	}
+	selectedID := selected.ID()
+	selected.Close()
+
+	// Initial metadata persistence is best effort. A second running session
+	// has selected A but has no metadata record at the moment GC runs.
+	unrecorded := newSelectedWithFS(oldPath, afero.NewReadOnlyFs(afero.NewOsFs()))
+	if err := unrecorded.saveMeta(); err == nil {
+		t.Fatal("initial metadata write unexpectedly succeeded")
+	}
+	if _, err := schema.LoadSessionMeta(stateDir, unrecorded.ID()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("initial metadata failure did not leave the session absent: %v", err)
+	}
+
+	// The cold delegate's durable descriptor has an independently frozen A,
+	// even while its root has not restored the child runtime.
+	frozen := newColdDelegateFixtureConfigured(t, "", func(d *delegatestore.Descriptor) {
+		d.Config.PluginDirs = []string{oldPath}
+	})
+	revisionFile(t, pluginRepo, "skills/probe/SKILL.md", []byte("---\nname: probe\ndescription: revision fixture\n---\nB-SKILL\n"), 0o644)
+	revisionFile(t, pluginRepo, "resources/companion.bin", []byte("B-COMPANION"), 0o644)
+	revisionGit(t, pluginRepo, "add", ".")
+	revisionGit(t, pluginRepo, "commit", "-qm", "B")
+	second, err := store.Upgrade(ctx, "widget", marketplace)
+	if err != nil || second.InstallPath == oldPath {
+		t.Fatalf("upgrade B: %+v, %v", second, err)
+	}
+	t.Logf("published revisions: A=%s B=%s", oldPath, second.InstallPath)
+	// A failed subsequent installation must not overwrite A or change B's
+	// successful selection.
+	revisionFile(t, pluginRepo, ".claude-plugin/plugin.json", []byte("{"), 0o644)
+	revisionGit(t, pluginRepo, "add", ".")
+	revisionGit(t, pluginRepo, "commit", "-qm", "invalid C")
+	if _, err := store.Install(ctx, "widget", marketplace); err == nil {
+		t.Fatal("invalid new install unexpectedly succeeded")
+	}
+	// Restart the store owner before GC and session restore. No in-memory
+	// migration state may be needed to keep A's exact source useful.
+	store = plugins.NewManager(store.Root)
+	store.Stderr = io.Discard
+	removed, err := store.Gc(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(removed, oldPath) {
+		t.Fatal("GC removed a selected revision")
+	}
+	if identity, err := os.Stat(oldPath); err != nil || !os.SameFile(oldIdentity, identity) {
+		t.Fatalf("original A directory identity changed: %v", err)
+	}
+	for _, dir := range []string{oldPath, second.InstallPath} {
+		if _, err := os.Stat(filepath.Join(dir, "resources", "companion.bin")); err != nil {
+			t.Fatalf("revision %s lost companion: %v", dir, err)
+		}
+	}
+
+	meta, err := schema.LoadSessionMeta(stateDir, selectedID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestoreSessionFromMeta(client, profile, execenv.NewLocalExecutionEnvironment(workspace), meta, stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if !slices.Contains(restored.cfg.PluginDirs, oldPath) {
+		t.Fatal("resume changed the selected revision")
+	}
+	assertRevisionUse := func(s *Session, wantDir, wantSkill, wantCompanion string) {
+		t.Helper()
+		descriptor, err := s.skills.Catalog().ResolveExact("widget:probe")
+		if err != nil {
+			t.Fatalf("resolve skill: %v", err)
+		}
+		if descriptor.Meta.SkillFile != filepath.Join(wantDir, "skills", "probe", "SKILL.md") {
+			t.Fatalf("skill source = %q, want exact selected directory %q", descriptor.Meta.SkillFile, wantDir)
+		}
+		loaded, _, err := loadSkillInvocationSource(skillstate.Invocation{Name: "widget:probe"}, descriptor)
+		if err != nil || loaded.Body != wantSkill {
+			t.Fatalf("loaded skill body = %q, err = %v", loaded.Body, err)
+		}
+		if err := os.Remove(observed); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		result := s.execTool(ctx, useSkillCall("revision-probe", "widget:probe"), "")
+		if result.IsError {
+			t.Fatalf("actual use_skill failed: %+v", result)
+		}
+		bytesReadFromCompanion, err := os.ReadFile(observed)
+		if err != nil || string(bytesReadFromCompanion) != wantCompanion {
+			t.Fatalf("hook companion bytes = %q, err = %v, want %q", bytesReadFromCompanion, err, wantCompanion)
+		}
+	}
+	assertRevisionUse(restored, oldPath, "A-SKILL\n", originalCompanion)
+	unrecorded.cfg.testOnly.metaFS = nil // storage recovers only after the no-inventory GC
+	assertRevisionUse(unrecorded, oldPath, "A-SKILL\n", originalCompanion)
+	unrecorded.Close()
+
+	rootDelegate, err := restoreDelegateResourceBootstrapSession(frozen.client, frozen.profile, frozen.workspace, frozen.meta, frozen.stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rootDelegate.Close()
+	aggregate := delegateAggregateSnapshot(t, rootDelegate.delegateController, frozen.delegateID)
+	childCfg := subagentConfigFromFrozenDescriptor(aggregate.Descriptor.Config, rootDelegate.cfg)
+	if !slices.Equal(childCfg.PluginDirs, []string{oldPath}) {
+		t.Fatalf("frozen child selection = %v, want A", childCfg.PluginDirs)
+	}
+	if bytesReadFromCompanion, err := os.ReadFile(filepath.Join(childCfg.PluginDirs[0], "resources", "companion.bin")); err != nil || string(bytesReadFromCompanion) != originalCompanion {
+		t.Fatalf("cold delegate companion = %q, err = %v", bytesReadFromCompanion, err)
+	}
+	reservation, err := rootDelegate.delegateController.ReserveStart(rootDelegateActor(rootDelegate.id), frozen.delegateID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := rootDelegate.delegateController.CommitStart(reservation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, cold, err := (delegateRuntime{owner: rootDelegate}).restoreIdle(started)
+	if err != nil || !cold {
+		t.Fatalf("restore cold delegate: cold=%v, err=%v", cold, err)
+	}
+	defer func() {
+		child.sess.discardRestoredCandidate()
+		_, _ = rootDelegate.delegateController.FailCommittedRestart(started.lease, delegatePermanentStartFailure(context.Canceled, "test_cleanup"))
+	}()
+	if !slices.Equal(child.sess.cfg.PluginDirs, []string{oldPath}) {
+		t.Fatalf("restored cold delegate paths = %v, want A", child.sess.cfg.PluginDirs)
+	}
+	childSkill, err := child.sess.skills.Catalog().ResolveExact("widget:probe")
+	if err != nil {
+		t.Fatalf("cold delegate lost plugin skill: %v", err)
+	}
+	if childSkill.Meta.SkillFile != filepath.Join(oldPath, "skills", "probe", "SKILL.md") {
+		t.Fatalf("cold delegate skill source = %q, want original A", childSkill.Meta.SkillFile)
+	}
+	loadedChildSkill, _, err := loadSkillInvocationSource(skillstate.Invocation{Name: "widget:probe"}, childSkill)
+	if err != nil || loadedChildSkill.Body != "A-SKILL\n" {
+		t.Fatalf("cold delegate skill = %q, err = %v", loadedChildSkill.Body, err)
+	}
+
+	fresh, err := store.ResolveForLaunch(ctx, nil, nil)
+	if err != nil || !slices.Equal(fresh.SelectedDirs, []string{second.InstallPath}) {
+		t.Fatalf("fresh launch selection = %v, err = %v, want B", fresh.SelectedDirs, err)
+	}
+	newSession := newSelected(fresh.SelectedDirs[0])
+	defer newSession.Close()
+	assertRevisionUse(newSession, second.InstallPath, "B-SKILL\n", "B-COMPANION")
+}
+
+// A real saved session resumes the old revision after that revision's legacy
+// Git metadata was migrated out, and its plugin hook keeps running. The policy
+// resolved for the store then names only the managed roots as walk-exempt.
+func TestRestoredSessionKeepsMigratedPluginRevisionAndCleanPolicy(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	workspace := filepath.Join(root, "work")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := plugins.NewManager(filepath.Join(root, "plugin-store"))
+	_, marketRepo, observed := writePluginRevisionRepos(t, root, "fixture")
+
+	ctx := context.Background()
+	if _, err := store.AddMarketplace(ctx, "", plugins.Source{Kind: plugins.SourceURL, URL: marketRepo}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Install(ctx, "widget", "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai"})
+	profile := NewOpenAIProfile("gpt-5.2")
+	original, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workspace), SessionConfig{
+		StateDir: stateDir, PluginDirs: []string{first.InstallPath}, testOnly: testConfig{skipGitSnapshot: true, metaFS: afero.NewOsFs()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := original.saveMeta(); err != nil {
+		t.Fatal(err)
+	}
+	sessionID := original.ID()
+	original.Close()
+
+	// Leave the store in the legacy shape a pre-separation binary wrote, then
+	// let the ordinary GC mutation perform the one-time migration.
+	if err := os.Remove(filepath.Join(store.Root, "store-format.json")); err != nil {
+		t.Fatal(err)
+	}
+	// Real Git administration, which migration can prove and move out.
+	revisionGit(t, first.InstallPath, "init", "-q")
+	if _, err := store.Gc(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(first.InstallPath, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("migration left metadata on the saved revision: %v", err)
+	}
+	if body, err := os.ReadFile(filepath.Join(first.InstallPath, "resources", "companion.bin")); err != nil || string(body) != "A-COMPANION" {
+		t.Fatalf("migration changed saved revision bytes: %q, %v", body, err)
+	}
+	marker, err := os.ReadFile(filepath.Join(store.Root, "store-format.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestoreSessionFromMeta(client, profile, execenv.NewLocalExecutionEnvironment(workspace), meta, stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if !slices.Contains(restored.cfg.PluginDirs, first.InstallPath) {
+		t.Fatalf("resume changed the saved revision: %v", restored.cfg.PluginDirs)
+	}
+	for range 2 {
+		result := restored.execTool(ctx, useSkillCall("revision-probe", "widget:probe"), "")
+		if result.IsError {
+			t.Fatalf("restored plugin hook failed: %+v", result)
+		}
+		if body, err := os.ReadFile(observed); err != nil || string(body) != "A-COMPANION" {
+			t.Fatalf("restored hook bytes = %q, %v", body, err)
+		}
+	}
+
+	skills := filepath.Join(root, "skills")
+	if err := os.MkdirAll(skills, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(store.Root, "cache")
+	bundled := filepath.Join(store.Root, "bundled")
+	clean := bytes.Contains(marker, []byte(`"managed_content":"clean"`))
+	facts := sandbox.HostFacts{
+		OS: "linux", Home: root, BwrapCapable: true,
+		EvenerContentRoots:        []string{cache, bundled, skills},
+		EvenerManagedContentRoots: []string{cache, bundled},
+		EvenerManagedContentClean: clean,
+	}
+	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, facts, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rp.ManagedWalkExempt(cache) || !rp.ManagedWalkExempt(bundled) {
+		t.Fatal("clean managed roots are not walk-exempt")
+	}
+	if rp.ManagedWalkExempt(skills) {
+		t.Fatal("user-skills root was exempted")
+	}
+}
+
+// ---------- Test: Prompt hook with real LLM ----------
+
+func TestLive_Hooks_PromptWithRealLLM(t *testing.T) {
+	t.Parallel()
+	skipWithoutAPIKey(t)
+
+	// Create a plugin with a prompt hook.
+	dir := t.TempDir()
+	dir, _ = filepath.EvalSymlinks(dir)
+
+	mkdir(t, dir, ".claude-plugin")
+	writeFile(t, dir, ".claude-plugin/plugin.json", `{"name": "prompt-test"}`)
+
+	mkdir(t, dir, "hooks")
+	writeFile(t, dir, "hooks/hooks.json", `{
+		"hooks": {
+			"PreToolUse": [{
+				"matcher": "Write|Edit",
+				"hooks": [{
+					"type": "prompt",
+					"prompt": "The user is about to edit a file. The tool input is: $TOOL_INPUT. Reply with ONLY the word 'approve' if this looks safe, or 'deny' if it looks dangerous. Single word only."
+				}]
+			}]
+		}
+	}`)
+
+	lp, err := plugin.Load(dir)
+	if err != nil {
+		t.Fatalf("plugin.Load: %v", err)
+	}
+
+	// Create a real LLM client for the prompt hook.
+	client := liveRegistryClient(t)
+
+	runner := hooks.NewRunner(client, integrationTestModel)
+	for event, hooks := range lp.Hooks {
+		runner.Add(event, hooks...)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	result := runner.RunPreToolUse(ctx, hooks.Input{
+		SessionID:     "prompt-test",
+		CWD:           dir,
+		HookEventName: "PreToolUse",
+		ToolName:      "Write",
+		ToolInput:     map[string]any{"file_path": "/tmp/test.txt", "content": "hello world"},
+	})
+
+	// The LLM should respond with something (approve or deny).
+	// A prompt hook on PreToolUse returns plain text (non-context event) → UserMessages.
+	if len(result.UserMessages) == 0 {
+		t.Error("prompt hook should produce a user message from the LLM")
+		return
+	}
+	t.Logf("Prompt hook LLM response: %v", result.UserMessages)
+	// Assert the LLM actually honored the policy prompt: it must reply with "approve" or
+	// "deny" (case-insensitive, tolerant of surrounding punctuation). Any other word means
+	// the hook's policy enforcement is broken.
+	resp := strings.ToLower(result.UserMessages[0])
+	if !strings.Contains(resp, "approve") && !strings.Contains(resp, "deny") {
+		t.Errorf("prompt hook: expected LLM to respond with 'approve' or 'deny', got: %q", result.UserMessages[0])
+	}
+}
+
+// ---------- Test: Full session with plugin (MCP + hooks + agents) ----------
+
+func TestLive_Session_WithPlugin(t *testing.T) {
+	t.Parallel()
+	skipWithoutAPIKey(t)
+
+	pluginDir := buildFullTestPlugin(t)
+	workDir := t.TempDir()
+	workDir, _ = filepath.EvalSymlinks(workDir)
+
+	client := liveRegistryClient(t)
+
+	sess, err := NewSession(client, NewOpenAIProfile(integrationTestModel), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		PluginDirs:            []string{pluginDir},
+		MaxToolRoundsPerInput: 10,
+		MaxTurns:              3,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	// Drain events
+	var evs []events.SessionEvent
+	var mu sync.Mutex
+	done := make(chan struct{})
+	go func() {
+		for ev := range sess.Events() {
+			mu.Lock()
+			evs = append(evs, ev)
+			mu.Unlock()
+		}
+		close(done)
+	}()
+
+	// Verify plugin loaded: skills should be in session
+	if _, ok := sess.skills.Catalog().Entries["fixture-plugin:math-helper"]; !ok {
+		t.Error("skill fixture-plugin:math-helper not in session")
+	}
+	if _, ok := sess.skills.Catalog().Entries["fixture-plugin:code-review"]; !ok {
+		t.Error("skill fixture-plugin:code-review not in session")
+	}
+
+	// Verify plugin agents available
+	if _, ok := sess.plugins.agents["fixture-plugin:analyzer"]; !ok {
+		t.Error("agent fixture-plugin:analyzer not in session")
+	}
+	if _, ok := sess.plugins.agents["fixture-plugin:writer"]; !ok {
+		t.Error("agent fixture-plugin:writer not in session")
+	}
+
+	// Verify MCP tools registered
+	mcpToolFound := false
+	for _, td := range sess.mcp.ToolDefinitions() {
+		if strings.Contains(td.Name, "echo") {
+			mcpToolFound = true
+			break
+		}
+	}
+	if !mcpToolFound {
+		names := make([]string, len(sess.mcp.ToolDefinitions()))
+		for i, td := range sess.mcp.ToolDefinitions() {
+			names[i] = td.Name
+		}
+		t.Errorf("MCP echo tool not found in session, tools: %v", names)
+	}
+
+	// Verify hook runner is set up
+	if sess.hookRunner == nil {
+		t.Fatal("hooks.Runner should not be nil")
+	}
+
+	// Process a simple input through the session.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	result, err := sess.ProcessInput(ctx, "What is 2+2? Reply with just the number.", nil)
+	sess.Close()
+	<-done
+
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if result == "" {
+		t.Error("expected non-empty result from ProcessInput")
+	}
+	t.Logf("ProcessInput result: %s", result)
+
+	// Check events
+	mu.Lock()
+	defer mu.Unlock()
+
+	foundPluginLoaded := false
+	foundHookStart := false
+	for _, ev := range evs {
+		switch ev.Kind {
+		case events.EventPluginLoaded:
+			foundPluginLoaded = true
+		case events.EventHookStart:
+			foundHookStart = true
+		}
+	}
+	if !foundPluginLoaded {
+		t.Error("missing PLUGIN_LOADED event")
+	}
+	if !foundHookStart {
+		t.Error("missing HOOK_START event (SessionStart hooks should have fired)")
+	}
+}
+
+// ---------- Test: Session with MCP tool call through real LLM ----------
+
+func TestLive_Session_MCPToolCall(t *testing.T) {
+	t.Parallel()
+	skipWithoutAPIKey(t)
+
+	pluginDir := buildFullTestPlugin(t)
+	workDir := t.TempDir()
+
+	client := liveRegistryClient(t)
+
+	sess, err := NewSession(client, NewOpenAIProfile(integrationTestModel), execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+		PluginDirs:            []string{pluginDir},
+		MaxToolRoundsPerInput: 20,
+		MaxTurns:              5,
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+
+	// Drain events
+	done := make(chan struct{})
+	go func() {
+		for range sess.Events() {
+		}
+		close(done)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// Ask the LLM to use the MCP echo tool.
+	// Find the actual tool name first.
+	var echoToolName string
+	for _, td := range sess.mcp.ToolDefinitions() {
+		if strings.Contains(td.Name, "echo") {
+			echoToolName = td.Name
+			break
+		}
+	}
+	if echoToolName == "" {
+		sess.Close()
+		t.Fatal("echo MCP tool not found")
+	}
+
+	result, err := sess.ProcessInput(ctx,
+		fmt.Sprintf("Use the %s tool to echo the message 'integration test passed'. "+
+			"Then report what the tool returned.", echoToolName), nil)
+	sess.Close()
+	<-done
+
+	if err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if !strings.Contains(strings.ToLower(result), "integration test passed") {
+		t.Errorf("expected result to contain 'integration test passed', got: %s", result)
+	}
 }
