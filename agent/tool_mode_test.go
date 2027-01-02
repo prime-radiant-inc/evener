@@ -2696,7 +2696,7 @@ func TestDisposeOnlyWorktreeRegistrationFailureReachesSessionConstruction(t *tes
 func TestSkippedToolResultCarriesTheReasonAndIdentity(t *testing.T) {
 	call := llm.ToolCallData{ID: "skipped", Name: "probe"}
 	reason := errors.New("injected-skip-reason")
-	got := skippedToolResult(call, reason)
+	got := toolexec.SkippedToolResult(call, reason)
 	if !got.IsError || got.CallID != call.ID || got.ToolName != call.Name || !strings.Contains(got.Output, reason.Error()) {
 		t.Fatalf("skipped result = %#v, want an error for the call naming its reason", got)
 	}
@@ -2705,7 +2705,7 @@ func TestSkippedToolResultCarriesTheReasonAndIdentity(t *testing.T) {
 // A hook's updatedInput overlays the call's own arguments; the rest are kept.
 func TestApplyUpdatedToolInputMergesIntoTheOriginalArguments(t *testing.T) {
 	call := llm.ToolCallData{Arguments: json.RawMessage(`{"before":"kept","both":"old"}`)}
-	if err := applyUpdatedToolInput(&call, tool.RegisteredTool{}, map[string]any{"after": "added", "both": "new"}); err != nil {
+	if err := toolexec.ApplyUpdatedToolInput(&call, tool.RegisteredTool{}, map[string]any{"after": "added", "both": "new"}); err != nil {
 		t.Fatal(err)
 	}
 	var merged map[string]any
