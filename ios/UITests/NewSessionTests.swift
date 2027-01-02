@@ -128,6 +128,32 @@ final class NewSessionTests: EvenerUITestCase {
         waitFor("dock.field")
     }
 
+    /// The prompt is a composer: the add menu and Start sit on the prompt's
+    /// line, the model is one tap away in the capsule's footer, and nothing
+    /// else stands between the prompt and the project row.
+    func testThePromptIsAComposerWithStartAndTheModelBesideIt() {
+        launch("-demo", "-sheet", "new-session")
+        let prompt = waitFor("newSession.prompt")
+        let start = waitFor("newSession.start")
+        let add = waitFor("dock.add")
+        let model = waitFor("newSession.model")
+        for control in [start, add] {
+            XCTAssertGreaterThanOrEqual(min(control.frame.width, control.frame.height), 44)
+        }
+        XCTAssertLessThan(add.frame.minX, start.frame.minX, "Start is not at the trailing edge")
+        XCTAssertLessThanOrEqual(prompt.frame.maxY, start.frame.minY + 1, "Start is not under the prompt")
+        // The model is under the prompt, before the project row.
+        XCTAssertGreaterThanOrEqual(model.frame.minY, prompt.frame.maxY)
+        XCTAssertLessThan(model.frame.minY, element("newSession.project").frame.minY)
+        shot("new-session-composer")
+        prompt.tap()
+        typeOnTheKeys("Harbor", in: prompt)
+        XCTAssertTrue(start.isEnabled)
+        XCTAssertLessThanOrEqual(start.frame.maxY, waitForKeyboard().frame.minY + 1, "Start is under the keyboard")
+        model.tap()
+        waitFor("newSession.model.default")
+    }
+
     func testTheDraftSurvivesClosingTheSheetUntilDeleted() {
         launch("-demo")
         tap("board.newSession")

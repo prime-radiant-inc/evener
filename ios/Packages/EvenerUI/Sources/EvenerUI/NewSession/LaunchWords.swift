@@ -39,8 +39,13 @@ enum LaunchWords {
     }
 
     /// A model's name: the hub's display name, else its id.
+    static func modelName(_ model: ModelDescriptor) -> String {
+        model.displayName.isEmpty ? model.model : model.displayName
+    }
+
+    /// A model's name as it is written in a row.
     static func model(_ model: ModelDescriptor) -> Text {
-        Text(verbatim: model.displayName.isEmpty ? model.model : model.displayName)
+        Text(verbatim: modelName(model))
     }
 
     /// The hub's own default, for a row the person has left alone.

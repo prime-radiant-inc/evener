@@ -557,8 +557,8 @@ final class DockTests: EvenerUITestCase {
             "the question's scroll view holds no transcript rows")
         XCTAssertTrue(card.buttons["dock.question.send"].exists)
         XCTAssertFalse(element("dock.field").exists)
-        tap("dock.question.other")
-        waitFor(first("dock.question.otherField", in: card))
+        XCTAssertTrue(waitFor(first("dock.question.otherField", in: card)).isHittable)
+        XCTAssertFalse(element("dock.question.other").exists)
         XCTAssertTrue(card.buttons["dock.question.send"].exists)
         XCTAssertFalse(element("dock.field").exists)
     }
@@ -570,22 +570,24 @@ final class DockTests: EvenerUITestCase {
         shot("harbor-approval-defer")
         tap("conversation.deferDecision")
         waitFor("dock.question")
-        tap("dock.question.other")
         let custom = "Two weeks offline"
-        waitFor("dock.question.otherField").typeText(custom)
+        let field = waitFor("dock.question.otherField")
+        field.tap()
+        field.typeText(custom)
         // In a short window the keyboard leaves room for just the prompt,
         // the active field and Send. Put it away to see the other controls.
         waitForKeyboard()
         dismissTranscriptKeyboard()
         waitUntilStill(waitFor("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
-        waitUntilGone(element("dock.question.otherField"))
+        waitFor("dock.question.note")
         XCTAssertTrue(element("dock.question.option.2").isSelected)
         let note = "Keep saved stations"
         type(note, into: "dock.question.note")
         waitForKeyboard()
         dismissTranscriptKeyboard()
         shot("harbor-question-defer")
+        // The way on to the next waiting session sits under the composer.
         tap("conversation.deferDecision")
         waitFor("transcript.retry")
 
@@ -598,7 +600,8 @@ final class DockTests: EvenerUITestCase {
         XCTAssertEqual(waitFor("dock.question.note").value as? String, note)
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("harbor-question-returned")
-        tap("dock.question.other")
+        // The own-words draft the option set aside comes back to the field.
+        tap("dock.question.otherField")
         XCTAssertEqual(waitFor("dock.question.otherField").value as? String, custom)
         shot("harbor-custom-returned")
     }
@@ -699,32 +702,129 @@ final class DockTests: EvenerUITestCase {
         waitUntilGone(element("dock.question"))
     }
 
-    /// The other answer is one of the choices, so the note on a choice comes
-    /// after it.
+    /// The answer field is the composer: the add menu, the field and Send
+    /// in one capsule, with the same rest and typing poses as the
+    /// conversation's own. The note on a choice sits above the composer.
+    func testTheAnswerFieldIsAComposerWithSendBesideIt() {
+        launch("-demo", "-session", "question")
+        let card = waitFor("dock.question").frame
+        let field = waitFor("dock.question.otherField")
+        let send = waitFor("dock.question.send")
+        let add = waitFor("dock.add")
+        XCTAssertFalse(element("dock.question.other").exists, "a separate own-words button remains")
+        XCTAssertTrue(card.contains(field.frame))
+        for control in [add, send] {
+            XCTAssertTrue(card.contains(control.frame), "\(control.identifier) left the card")
+            // Frames round down a fraction of a point short of the target.
+            XCTAssertGreaterThanOrEqual(min(control.frame.width, control.frame.height) + 1, 44)
+        }
+        // The capsule's two poses. At rest the row holds the add menu, the
+        // field and Send, and nothing sits under the field. While the person
+        // writes, the field stacks above the footer's model and effort, and
+        // Send stays in reach above the keyboard.
+        let restingUnderField = ["dock.model", "dock.effort", "dock.question.send", "dock.question.continue",
+                                  "conversation.deferDecision"].compactMap { id in
+            element(id).exists ? element(id) : nil
+        }
+        for control in restingUnderField {
+            XCTAssertFalse(
+                control.frame.intersects(field.frame),
+                "\(control.identifier) \(control.frame) is under the resting field \(field.frame)")
+        }
+        XCTAssertLessThan(add.frame.minX, field.frame.minX + 1)
+        XCTAssertFalse(send.isEnabled)
+        field.tap()
+        field.typeText("Keep a week")
+        XCTAssertTrue(send.isEnabled)
+        let keyboard = waitForKeyboard()
+        XCTAssertLessThanOrEqual(send.frame.maxY, keyboard.frame.minY + 1, "Send is under the keyboard")
+        XCTAssertFalse(
+            send.frame.intersects(field.frame),
+            "Send \(send.frame) is under the field while typing \(field.frame)")
+        for id in ["dock.model", "dock.effort"] {
+            XCTAssertTrue(waitFor(id).isHittable, "\(id) is not reachable while answering")
+        }
+        shot("dock-question-composer")
+        tap("dock.question.send")
+        waitUntilGone(element("dock.question"))
+        waitFor(element("transcript.row.user", holding: "Keep a week"))
+    }
+
+    /// Choosing an option keeps the answer field as the place a note goes.
     func testTheNoteFieldFollowsTheOtherAnswer() {
         launch("-demo", "-session", "question")
         tap("dock.question.option.0")
         let note = waitFor("dock.question.note")
-        XCTAssertLessThanOrEqual(element("dock.question.other").frame.maxY, note.frame.minY)
+        let field = waitFor("dock.question.otherField")
+        XCTAssertFalse(element("dock.question.other").exists)
+        XCTAssertGreaterThanOrEqual(field.frame.minY, note.frame.maxY, "the field is above the note")
+        // A chosen option, so Send is ready and the note stays optional.
+        XCTAssertTrue(element("dock.question.send").isEnabled)
+        // Tapping the field without typing leaves the chosen option in place.
+        field.tap()
+        XCTAssertTrue(waitFor("dock.question.option.0").isSelected, "tapping the field dropped the chosen option")
+        XCTAssertTrue(waitFor("dock.question.send").isEnabled)
+        waitFor("dock.question.note")
+    }
+
+    /// The model and effort in the question's composer open their pickers,
+    /// as they do in the conversation's.
+    func testTheQuestionComposerOpensTheModelAndEffortPickers() {
+        launch("-demo", "-session", "question")
+        let field = waitFor("dock.question.otherField")
+        field.tap()
+        field.typeText("Keep a week")
+        waitFor("dock.model")
+        waitFor("dock.effort")
+        shot("dock-question-model-effort")
+        tap("dock.effort")
+        waitFor("session.effort.option.low").tap()
+        waitUntilGone(element("session.effort.option.low"))
+        // A typed answer keeps the composer open, so the model stays in reach.
+        waitFor("dock.model")
+        XCTAssertEqual(waitFor("dock.question.otherField").value as? String, "Keep a week")
+        dismissTranscriptKeyboard()
+        waitFor("dock.model")
+        tap("dock.model")
+        waitFor("session.model.provider")
+        shot("dock-question-model-sheet")
+    }
+
+    /// With Return sends a message off, Return in an answer adds a line and
+    /// leaves the answer unsent, as it does in the conversation's composer.
+    func testReturnInAnAnswerFollowsTheReturnToSendSetting() {
+        launch("-demo", "-session", "question")
+        let field = waitFor("dock.question.otherField")
+        field.tap()
+        field.typeText("Keep a week")
+        // A press of Return itself, which the setting governs. Typing a line
+        // feed inserts a line whatever the setting says.
+        field.typeKey("\n", modifierFlags: [])
+        field.typeText("and ask again")
+        XCTAssertEqual(field.value as? String, "Keep a week\nand ask again")
+        XCTAssertTrue(waitFor("dock.question").exists, "Return sent the answer before it was finished")
+        XCTAssertTrue(waitFor("dock.question.send").isEnabled)
+        shot("dock-question-return-setting")
     }
 
     func testAQuestionIsAnsweredInThePersonsOwnWords() {
         launch("-demo", "-session", "question")
-        tap("dock.question.other")
         let field = waitFor("dock.question.otherField")
         XCTAssertFalse(element("dock.question.send").isEnabled)
         let answer = "Keep a week and ask again later"
+        field.tap()
         field.typeText(answer)
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("dock-question-own-words")
 
-        // An option taken instead puts the field away.
+        // An option taken instead puts the own-words draft away, and
+        // tapping the field brings it back.
         waitForKeyboard()
         dismissTranscriptKeyboard()
         waitUntilStill(waitFor("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
-        waitUntilGone(element("dock.question.otherField"))
-        tap("dock.question.other")
+        XCTAssertEqual(waitFor("dock.question.note").value as? String, "")
+        tap("dock.question.otherField")
         XCTAssertEqual(waitFor("dock.question.otherField").value as? String, answer)
         tap("dock.question.send")
         waitUntilGone(element("dock.question"))
