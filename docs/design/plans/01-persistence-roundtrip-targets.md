@@ -133,7 +133,7 @@ Four files, each next to the code it tests, in that code's module. All inputs ar
 |---|---|---|---|---|
 | 1 | `agent/schema/snapshot_fuzz_test.go` | `schema` | `SessionMeta` decode + `Save`/`Load` | 80–120 |
 | 2 | `agent/internal/jobstore/fold_fuzz_test.go` | `jobstore` | event-log decode + **all six** folds + persist→reload (all folds) + `Append`==`AppendBatch` | 150–200 |
-| 3 | `agent/transcript_roundtrip_fuzz_test.go` | `agent` | transcript write/read + `ResumeHistory` + **`APICall` fixed point** | 120–160 |
+| 3 | `agent/session_restore_transcript_fuzz_test.go` | `agent` | transcript write/read + `ResumeHistory` + **`APICall` fixed point** | 120–160 |
 | 4 | `cmd/evener-hub/replay_fuzz_test.go` | `main` | hub replay carry-through (isolated) **+ full live-vs-reload metamorphic** | 160–220 |
 
 **LoC budget is advisory.** Keep every target and every oracle below; do not trim to a number
@@ -205,7 +205,7 @@ drawn from a real `jobs.jsonl` **harvested by 8.4** (8.4 is the producer of jobs
 is the most 8.4-dependent target); an out-of-order-seq pair; a duplicate `job_finished`
 (first-terminal-wins); empty + garbage lines (inline bootstrap).
 
-### Target 3 — `FuzzTranscriptReplay` (`agent/transcript_roundtrip_fuzz_test.go`, package `agent`)
+### Target 3 — `FuzzTranscriptReplay` (`agent/session_restore_transcript_fuzz_test.go`, package `agent`)
 Package `agent` so it can drive both the exported writer (`agent/transcript`) and the unexported
 readers + `ResumeHistory`. Input is a transcript JSONL blob. `f.Fuzz(func(t, raw []byte))`:
 1. Write `raw` to `filepath.Join(t.TempDir(), "in.jsonl")`; `data, err := readTranscriptFull(path)`;
