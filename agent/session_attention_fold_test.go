@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -18,14 +19,18 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -1903,5 +1908,1168 @@ func TestFinishRootDelegateAttentionTurnEmptyIDs(t *testing.T) {
 	}
 	if err := s.finishRootDelegateAttentionTurn([]string{}, nil); err != nil {
 		t.Fatalf("empty slice: %v", err)
+	}
+}
+
+// acceptAttentionForTest latches the trigger a reservation carries exactly the
+// way a committed attention start does now: the row stays durably queued, and
+// only the in-memory latch records that this generation carries it.
+func acceptAttentionForTest(t *testing.T, sess *Session, reservation *delegateStartReservation) {
+	t.Helper()
+	if sess == nil || sess.delegateController == nil {
+		t.Fatal("accept attention: session has no controller")
+	}
+	sess.delegateController.mu.Lock()
+	record, err := sess.delegateController.reservationRecordLocked(reservation)
+	attentionID := ""
+	if err == nil && record != nil {
+		attentionID = record.attentionID
+	}
+	sess.delegateController.mu.Unlock()
+	if attentionID == "" {
+		t.Fatalf("accept attention: reservation carries no attention row (%v)", err)
+	}
+	sess.holdAcceptedTrigger(attentionID)
+}
+
+const compactedAttentionText = `<delegate-notification delegate_id="dlg_worker" kind="update">COMPACTED_UPDATE: which table holds the drain cursor?</delegate-notification>`
+
+// newCompactableSession builds a session whose summarizer is scripted and whose
+// main model records its requests and answers each with a final report.
+func newCompactableSession(t *testing.T, configure ...func(*SessionConfig)) (*Session, *fakeAdapter) {
+	t.Helper()
+	main := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("answered the update") })
+	client := llm.NewClient()
+	client.Register(main)
+	client.Register(&agenttest.ScriptedAdapter{Provider: "compact-cheap", Responder: func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
+	}})
+	stateDir := t.TempDir()
+	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "compact-cheap/model")
+	cfg := SessionConfig{StateDir: stateDir, MaxSubagentDepth: 1}
+	for _, configure := range configure {
+		configure(&cfg)
+	}
+	sess := newSession(t, withClient(client), withProfile(profile), withDir(stateDir), withConfig(cfg))
+	return sess, main
+}
+
+func compactAfterAttention(t *testing.T, sess *Session) {
+	t.Helper()
+	seedNumberedSessionHistory(t, sess, 12)
+	if err := sess.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+}
+
+// A draining delegate's pending update survives a live compaction: the update's
+// attention turn stays in the history, so the drain's one turn presents it,
+// credits it, and marks it consumed with no second turn.
+func TestDelegateUpdatePendingAcrossCompactionIsPresentedAndConsumedOnce(t *testing.T) {
+	t.Parallel()
+	sess, main := newCompactableSession(t)
+	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerRunning(t, controller, "dlg_coordinator", "")
+	controller.mu.Lock()
+	controller.live["dlg_coordinator"].binding.Attach(sess)
+	controller.mu.Unlock()
+	sess.delegateController = controller
+	sess.owningDelegateID = "dlg_coordinator"
+	updateID := delegateAttentionID(delegatestore.UpdateDeliveryID("dlg_worker", 1))
+	if _, err := sess.appendDelegateNotificationDurably(updateID, compactedAttentionText); err != nil {
+		t.Fatalf("append update attention: %v", err)
+	}
+	// The delivery's acknowledgment publishes the queue row in production; this
+	// setup writes the transcript directly, so seed the row the acknowledgment
+	// would have queued.
+	if !controller.noteDelegateAttentionForTest("dlg_coordinator", updateID) {
+		t.Fatal("seed the update in the delegate queue")
+	}
+	compactAfterAttention(t, sess)
+
+	turns := 0
+	process := func(ctx context.Context, text string, images []ImageAttachment, kind EntryKind) (string, error) {
+		turns++
+		if turns > 2 {
+			t.Error("the drain keeps running turns for an update that stays pending")
+			return "", context.Canceled
+		}
+		return sess.ProcessInputKind(ctx, text, images, kind)
+	}
+	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, delegateLease{delegateID: "dlg_coordinator", generation: 1})
+	if _, err := sess.drainJobTreeWith(ctx, make(chan time.Time), func(context.Context) error { return nil }, process); err != nil {
+		t.Fatalf("drainJobTreeWith: %v", err)
+	}
+	if len(main.requests) != 1 || !requestMessagesContainText(main.requests[0].Messages, "COMPACTED_UPDATE") {
+		t.Fatalf("the drain made %d model requests; want 1 presenting the compacted update", len(main.requests))
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after the drain turn = %v (err %v), want it consumed", pending, err)
+	}
+}
+
+// The root's pending delegate attention survives a live compaction the same
+// way: its notification turn presents the report and consumes it.
+func TestRootDelegateAttentionPendingAcrossCompactionIsPresentedAndConsumed(t *testing.T) {
+	t.Parallel()
+	sess, main := newCompactableSession(t)
+	const attentionID = "delegate:dlg_worker/delivery/1"
+	if _, err := sess.appendDelegateNotificationDurably(attentionID, compactedAttentionText); err != nil {
+		t.Fatalf("append attention: %v", err)
+	}
+	if err := sess.armDelegateAttention(attentionID); err != nil {
+		t.Fatalf("arm attention: %v", err)
+	}
+	compactAfterAttention(t, sess)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if len(main.requests) != 1 || !requestMessagesContainText(main.requests[0].Messages, "COMPACTED_UPDATE") {
+		t.Fatalf("the notification turn made %d model requests; want 1 that presents the attention item pending across compaction", len(main.requests))
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after the notification turn = %v (err %v), want it consumed", pending, err)
+	}
+}
+
+// A transcript read that fails during the fold cannot say which attention items
+// are pending, so the fold keeps every attention turn the history held: the
+// item is still presented to, and consumed by, the turn that follows.
+func TestRootDelegateAttentionSurvivesCompactionWhenTheTranscriptReadFails(t *testing.T) {
+	t.Parallel()
+	var failReads atomic.Bool
+	sess, main := newCompactableSession(t, func(cfg *SessionConfig) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
+			if failReads.Load() {
+				return attentionfold.Fold{}, errors.New("transient transcript read failure")
+			}
+			return attentionfold.Read(path, sessionID)
+		}
+	})
+	const attentionID = "delegate:dlg_worker/delivery/1"
+	if _, err := sess.appendDelegateNotificationDurably(attentionID, compactedAttentionText); err != nil {
+		t.Fatalf("append attention: %v", err)
+	}
+	if err := sess.armDelegateAttention(attentionID); err != nil {
+		t.Fatalf("arm attention: %v", err)
+	}
+	failReads.Store(true)
+	compactAfterAttention(t, sess)
+	failReads.Store(false)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if len(main.requests) != 1 || !requestMessagesContainText(main.requests[0].Messages, "COMPACTED_UPDATE") {
+		t.Fatalf("the notification turn made %d model requests; want 1 that presents the attention item pending across compaction", len(main.requests))
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after the notification turn = %v (err %v), want it consumed", pending, err)
+	}
+}
+
+// Items delivered before and after the compaction boundary keep their delivery
+// order: the older item is restored ahead of the newer one that survived in the
+// recent tail, and one turn presents and consumes both.
+func TestRootDelegateAttentionKeepsDeliveryOrderAcrossCompaction(t *testing.T) {
+	t.Parallel()
+	sess, main := newCompactableSession(t)
+	deliver := func(attentionID, text string) {
+		t.Helper()
+		if _, err := sess.appendDelegateNotificationDurably(attentionID, text); err != nil {
+			t.Fatalf("append attention: %v", err)
+		}
+		if err := sess.armDelegateAttention(attentionID); err != nil {
+			t.Fatalf("arm attention: %v", err)
+		}
+	}
+	deliver("delegate:dlg_worker/delivery/1", `<delegate-notification delegate_id="dlg_worker" kind="update">FIRST_ITEM</delegate-notification>`)
+	seedNumberedSessionHistory(t, sess, 12)
+	deliver("delegate:dlg_worker/delivery/2", `<delegate-notification delegate_id="dlg_worker" kind="update">SECOND_ITEM</delegate-notification>`)
+	if err := sess.Compact(context.Background()); err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if len(main.requests) != 1 {
+		t.Fatalf("the notification turn made %d model requests, want 1", len(main.requests))
+	}
+	text := messagesText(main.requests[0].Messages)
+	first, second := strings.Index(text, "FIRST_ITEM"), strings.Index(text, "SECOND_ITEM")
+	if first < 0 || second < 0 || first > second {
+		t.Fatalf("request presents the items at %d and %d, want both with the first ahead:\n%s", first, second, text)
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after the notification turn = %v (err %v), want both consumed", pending, err)
+	}
+}
+
+// A restored attention turn lands ahead of the in-flight turn, so the fold's
+// baseline correction counts it: the in-flight turn stays exactly where the
+// boundary says it starts, and replay filtering still treats it as in flight.
+func TestRootDelegateAttentionRestoredAheadOfTheInFlightTurnMovesTheBaseline(t *testing.T) {
+	t.Parallel()
+	sess, _ := newCompactableSession(t)
+	deliver := func(attentionID, text string) {
+		t.Helper()
+		if _, err := sess.appendDelegateNotificationDurably(attentionID, text); err != nil {
+			t.Fatalf("append attention: %v", err)
+		}
+	}
+	deliver("delegate:dlg_worker/delivery/1", `<delegate-notification delegate_id="dlg_worker" kind="update">FIRST_ITEM</delegate-notification>`)
+	seedNumberedSessionHistory(t, sess, 12)
+	deliver("delegate:dlg_worker/delivery/2", `<delegate-notification delegate_id="dlg_worker" kind="update">SECOND_ITEM</delegate-notification>`)
+	seedNumberedSessionHistory(t, sess, 2)
+	history := currentHistory(t, sess)
+	inFlightText := history[len(history)-2].Message.Text()
+	sess.mu.Lock()
+	sess.turnBoundaries.InFlight = len(history) - 2
+	sess.mu.Unlock()
+
+	if err := sess.requestForceCompact(""); err != nil {
+		t.Fatal(err)
+	}
+	sess.applyPendingForceCompact(context.Background())
+
+	post := currentHistory(t, sess)
+	want := indexOfTurnText(post, inFlightText)
+	if want < 0 {
+		t.Fatalf("in-flight turn %q did not survive the fold", inFlightText)
+	}
+	if indexOfTurnText(post, `<delegate-notification delegate_id="dlg_worker" kind="update">FIRST_ITEM</delegate-notification>`) < 0 {
+		t.Fatal("test setup: the fold did not summarize away and restore the first item")
+	}
+	sess.mu.Lock()
+	got := sess.turnBoundaries.InFlight
+	sess.mu.Unlock()
+	if got != want {
+		t.Fatalf("replay.Boundaries.InFlight = %d, want %d (the in-flight turn's post-fold index)", got, want)
+	}
+}
+
+// After a restart the resumed history starts at the last compaction marker, so
+// an item delivered before the marker is restored behind one delivered after
+// it unless the rearm keeps delivery order.
+func TestRootDelegateAttentionKeepsDeliveryOrderAcrossCompactionRestart(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	rootID := identifier.MustNewSessionID()
+	const firstText = `<delegate-notification delegate_id="dlg_worker" kind="update">FIRST_ITEM</delegate-notification>`
+	const secondText = `<delegate-notification delegate_id="dlg_worker" kind="update">SECOND_ITEM</delegate-notification>`
+	attention := func(attentionID, text string) schema.Turn {
+		turn := schema.NewTurn(schema.TurnSteering, llm.User(text))
+		turn.AttentionID = attentionID
+		turn.StableTurnID = delivery.NewQueueEntryID()
+		return turn
+	}
+	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
+	transcripttest.SeedTranscript(t, stateDir, meta,
+		attention("delegate:dlg_worker/delivery/1", firstText),
+		schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY]\nfold after the first item\n[END SUMMARY]")),
+		attention("delegate:dlg_worker/delivery/2", secondText),
+	)
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatalf("save root metadata: %v", err)
+	}
+	restored, err := RestoreSessionFromMeta(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(stateDir), meta, stateDir)
+	if err != nil {
+		t.Fatalf("restore root: %v", err)
+	}
+	t.Cleanup(restored.Close)
+
+	history := currentHistory(t, restored)
+	first, second := indexOfTurnText(history, firstText), indexOfTurnText(history, secondText)
+	if first < 0 || second < 0 || first > second {
+		t.Fatalf("resumed history holds the items at %d and %d, want both with the first ahead", first, second)
+	}
+}
+
+// Once a settled round of the active turn has presented a delegate attention
+// turn, a mid-turn compaction must fold it away rather than re-injecting it
+// after the summary, while still preserving any later attention item that
+// arrived before compaction without being presented yet, and consuming both
+// durably when the turn finishes.
+func TestRootDelegateAttentionCoveredMidTurnFoldsAwayWhileUncoveredSurvives(t *testing.T) {
+	t.Parallel()
+	const (
+		coveredID     = "delegate:dlg_worker/delivery/1"
+		coveredText   = `<delegate-notification delegate_id="dlg_worker" kind="report">EARLY_COVERED_ITEM</delegate-notification>`
+		uncoveredID   = "delegate:dlg_worker/delivery/2"
+		uncoveredText = `<delegate-notification delegate_id="dlg_worker" kind="report">LATE_UNCOVERED_ITEM</delegate-notification>`
+	)
+	sess, main := newCompactableSession(t)
+	muteNoteElicitation(sess)
+	if _, err := sess.appendDelegateNotificationDurably(coveredID, coveredText); err != nil {
+		t.Fatalf("append covered attention: %v", err)
+	}
+	if err := sess.armDelegateAttention(coveredID); err != nil {
+		t.Fatalf("arm covered attention: %v", err)
+	}
+
+	var round1SawCovered, round2SawSummary, round2SawCovered, round2SawUncovered bool
+	main.setSteps([]func(llm.Request) llm.Response{
+		func(req llm.Request) llm.Response {
+			round1SawCovered = requestMessagesContainText(req.Messages, "EARLY_COVERED_ITEM")
+			if _, err := sess.appendDelegateNotificationDurably(uncoveredID, uncoveredText); err != nil {
+				t.Errorf("append uncovered attention: %v", err)
+			}
+			if err := sess.armDelegateAttention(uncoveredID); err != nil {
+				t.Errorf("arm uncovered attention: %v", err)
+			}
+			seedNumberedSessionHistory(t, sess, 12)
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "compact-mid-turn",
+				Name:      "compact_context",
+				Arguments: []byte(`{"note_to_self":"keep going"}`),
+				Type:      "function",
+			})
+		},
+		func(req llm.Request) llm.Response {
+			round2SawSummary = requestMessagesContainText(req.Messages, "[CONTEXT SUMMARY]")
+			round2SawCovered = requestMessagesContainText(req.Messages, "EARLY_COVERED_ITEM")
+			round2SawUncovered = requestMessagesContainText(req.Messages, "LATE_UNCOVERED_ITEM")
+			return agenttest.ToolCallResponse(communicateCall("finish-turn", "all caught up"))
+		},
+	})
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("notification turn: %v", err)
+	}
+	if !round1SawCovered {
+		t.Fatal("round 1 did not present EARLY_COVERED_ITEM")
+	}
+	if !round2SawSummary {
+		t.Fatal("round 2 did not carry the mid-turn compaction summary")
+	}
+	if round2SawCovered {
+		t.Fatal("mid-turn compaction re-injected EARLY_COVERED_ITEM after round 1 already presented it")
+	}
+	if !round2SawUncovered {
+		t.Fatal("mid-turn compaction dropped LATE_UNCOVERED_ITEM before any settled round presented it")
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after turn completion = %v (err %v), want both items consumed", pending, err)
+	}
+}
+
+// If a mid-turn compaction folds away a covered attention turn and a later
+// round of that same turn fails before durable consumption, finishAttentionTurn
+// must restore the still-pending turn back into resident history so the
+// follow-up retry turn still presents and consumes it.
+func TestRootDelegateAttentionCoveredAndFoldedMidTurnRestoresWhenTurnFails(t *testing.T) {
+	t.Parallel()
+	const (
+		coveredID   = "delegate:dlg_worker/delivery/1"
+		coveredText = `<delegate-notification delegate_id="dlg_worker" kind="report">EARLY_COVERED_ON_FAIL</delegate-notification>`
+	)
+	var sess *Session
+	turnCtx, cancelTurn := context.WithCancel(context.Background())
+	defer cancelTurn()
+	step := 0
+	var round2SawCovered, retryTurnSawCovered bool
+	main := &agenttest.ModelTrackingAdapter{
+		Provider: "openai",
+		Respond: func(req llm.Request) (llm.Response, error) {
+			step++
+			switch step {
+			case 1:
+				seedNumberedSessionHistory(t, sess, 12)
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "compact-before-fail",
+					Name:      "compact_context",
+					Arguments: []byte(`{"note_to_self":"about to fail"}`),
+					Type:      "function",
+				}), nil
+			case 2:
+				round2SawCovered = requestMessagesContainText(req.Messages, "EARLY_COVERED_ON_FAIL")
+				cancelTurn()
+				return llm.Response{}, context.Canceled
+			default:
+				retryTurnSawCovered = requestMessagesContainText(req.Messages, "EARLY_COVERED_ON_FAIL")
+				return agenttest.ToolCallResponse(communicateCall("retry-done", "recovered")), nil
+			}
+		},
+	}
+	sess, _ = newCompactableSession(t)
+	sess.client.Register(main)
+	muteNoteElicitation(sess)
+
+	if _, err := sess.appendDelegateNotificationDurably(coveredID, coveredText); err != nil {
+		t.Fatalf("append attention: %v", err)
+	}
+	if err := sess.armDelegateAttention(coveredID); err != nil {
+		t.Fatalf("arm attention: %v", err)
+	}
+
+	if _, err := sess.ProcessInputKind(turnCtx, "", nil, EntryNotification); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ProcessInputKind on cancelled round 2 = %v, want context.Canceled", err)
+	}
+	if round2SawCovered {
+		t.Fatal("round 2 saw EARLY_COVERED_ON_FAIL re-injected after mid-turn compaction")
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || !slices.Equal(pending, []string{coveredID}) {
+		t.Fatalf("pending after failed turn = %v (err %v), want [%s]", pending, err, coveredID)
+	}
+	if indexOfTurnText(currentHistory(t, sess), coveredText) < 0 {
+		t.Fatal("failed turn did not restore the folded covered attention turn back into resident history")
+	}
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("recovery notification turn: %v", err)
+	}
+	if !retryTurnSawCovered {
+		t.Fatal("recovery notification turn did not see restored EARLY_COVERED_ON_FAIL")
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after recovery turn = %v (err %v), want consumed", pending, err)
+	}
+}
+
+// Stale coverage from a failed turn must not suppress a still-pending
+// attention item during an idle Compact() before the recovery turn runs.
+func TestRootDelegateAttentionFailedTurnDoesNotSuppressIdleCompact(t *testing.T) {
+	t.Parallel()
+	const (
+		coveredID   = "delegate:dlg_worker/delivery/1"
+		coveredText = `<delegate-notification delegate_id="dlg_worker" kind="report">IDLE_COMPACT_AFTER_FAIL</delegate-notification>`
+	)
+	var sess *Session
+	turnCtx, cancelTurn := context.WithCancel(context.Background())
+	defer cancelTurn()
+	step := 0
+	var recoverySawCovered bool
+	main := &agenttest.ModelTrackingAdapter{
+		Provider: "openai",
+		Respond: func(req llm.Request) (llm.Response, error) {
+			step++
+			switch step {
+			case 1:
+				return agenttest.ToolCallResponse(llm.ToolCallData{
+					ID:        "round-one-tool",
+					Name:      "task_list",
+					Arguments: []byte(`{}`),
+					Type:      "function",
+				}), nil
+			case 2:
+				cancelTurn()
+				return llm.Response{}, context.Canceled
+			default:
+				recoverySawCovered = requestMessagesContainText(req.Messages, "IDLE_COMPACT_AFTER_FAIL")
+				return agenttest.ToolCallResponse(communicateCall("recovered", "done")), nil
+			}
+		},
+	}
+	sess, _ = newCompactableSession(t)
+	sess.client.Register(main)
+	muteNoteElicitation(sess)
+
+	if _, err := sess.appendDelegateNotificationDurably(coveredID, coveredText); err != nil {
+		t.Fatalf("append attention: %v", err)
+	}
+	if err := sess.armDelegateAttention(coveredID); err != nil {
+		t.Fatalf("arm attention: %v", err)
+	}
+	if _, err := sess.ProcessInputKind(turnCtx, "", nil, EntryNotification); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled turn err = %v, want context.Canceled", err)
+	}
+
+	compactAfterAttention(t, sess)
+
+	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
+		t.Fatalf("recovery turn after idle Compact: %v", err)
+	}
+	if !recoverySawCovered {
+		t.Fatal("idle Compact after a failed turn dropped IDLE_COMPACT_AFTER_FAIL before the recovery turn saw it")
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after recovery = %v (err %v), want consumed", pending, err)
+	}
+}
+
+// When unionCoveredAttention degrades on a transient fold-read failure at turn
+// exit, any covered attention turn folded out of resident history mid-turn was
+// not durably resolved and must be restored for the wake retry.
+func TestRootDelegateAttentionMidTurnFoldRestoresWhenUnionFoldReadFails(t *testing.T) {
+	t.Parallel()
+	const (
+		coveredID   = "delegate:dlg_worker/delivery/1"
+		coveredText = `<delegate-notification delegate_id="dlg_worker" kind="report">MID_TURN_UNION_READ_FAIL</delegate-notification>`
+	)
+	var failUnionRead atomic.Bool
+	var sess *Session
+	var wakeSawCovered bool
+	sess, main := newCompactableSession(t, func(cfg *SessionConfig) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
+			if failUnionRead.CompareAndSwap(true, false) {
+				return attentionfold.Fold{}, errors.New("transient union fold read failure")
+			}
+			return attentionfold.Read(path, sessionID)
+		}
+	})
+	muteNoteElicitation(sess)
+	if _, err := sess.appendDelegateNotificationDurably(coveredID, coveredText); err != nil {
+		t.Fatalf("append attention: %v", err)
+	}
+	if err := sess.armDelegateAttention(coveredID); err != nil {
+		t.Fatalf("arm attention: %v", err)
+	}
+
+	main.setSteps([]func(llm.Request) llm.Response{
+		func(llm.Request) llm.Response {
+			seedNumberedSessionHistory(t, sess, 12)
+			return agenttest.ToolCallResponse(llm.ToolCallData{
+				ID:        "compact-user-turn",
+				Name:      "compact_context",
+				Arguments: []byte(`{"note_to_self":"fold mid-turn"}`),
+				Type:      "function",
+			})
+		},
+		func(llm.Request) llm.Response {
+			failUnionRead.Store(true)
+			return agenttest.ToolCallResponse(communicateCall("user-turn-done", "finished user turn"))
+		},
+		func(req llm.Request) llm.Response {
+			wakeSawCovered = requestMessagesContainText(req.Messages, "MID_TURN_UNION_READ_FAIL")
+			return agenttest.ToolCallResponse(communicateCall("wake-done", "consumed on wake"))
+		},
+	})
+
+	if _, err := sess.ProcessInput(context.Background(), "run user turn", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+	if !wakeSawCovered {
+		t.Fatal("wake turn after degraded unionCoveredAttention did not present MID_TURN_UNION_READ_FAIL")
+	}
+	if pending, err := sess.pendingDelegateAttentionIDs(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after wake = %v (err %v), want consumed", pending, err)
+	}
+}
+
+// Restoring an older uncovered attention turn during mid-turn compaction (and
+// restoring an older covered turn on fallback when a newer uncovered turn sits
+// in history) must preserve arrival order ahead of newer resident attention
+// turns.
+func TestRootDelegateAttentionMidTurnFoldPreservesArrivalOrderAcrossAnchors(t *testing.T) {
+	t.Parallel()
+	const (
+		firstID    = "delegate:dlg_worker/delivery/1"
+		firstText  = `<delegate-notification delegate_id="dlg_worker" kind="update">ORDER_FIRST_HELD</delegate-notification>`
+		secondID   = "delegate:dlg_worker/delivery/2"
+		secondText = `<delegate-notification delegate_id="dlg_worker" kind="update">ORDER_SECOND_RECENT</delegate-notification>`
+	)
+	var failRestoreRead atomic.Bool
+	var sess *Session
+	sess, _ = newCompactableSession(t, func(cfg *SessionConfig) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
+			if failRestoreRead.Load() {
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
+			}
+			return attentionfold.Read(path, sessionID)
+		}
+	})
+	muteNoteElicitation(sess)
+
+	// Path A: firstID is uncovered (e.g., held from presentation) and folded
+	// away, while secondID is covered in the recent tail and survives in folded.
+	if _, err := sess.appendDelegateNotificationDurably(firstID, firstText); err != nil {
+		t.Fatalf("append first: %v", err)
+	}
+	seedNumberedSessionHistory(t, sess, 12)
+	if _, err := sess.appendDelegateNotificationDurably(secondID, secondText); err != nil {
+		t.Fatalf("append second: %v", err)
+	}
+	sess.beginAttentionCoverageRounds()
+	presentAttentionIDsForTest(sess, secondID)
+
+	if err := sess.requestForceCompact(""); err != nil {
+		t.Fatal(err)
+	}
+	sess.applyPendingForceCompact(context.Background())
+	sess.endAttentionCoverageRounds()
+
+	post := currentHistory(t, sess)
+	firstIdx, secondIdx := indexOfTurnText(post, firstText), indexOfTurnText(post, secondText)
+	if firstIdx < 0 || secondIdx < 0 || firstIdx > secondIdx {
+		t.Fatalf("Path A history indices = (first=%d, second=%d), want both present with first < second", firstIdx, secondIdx)
+	}
+
+	// Path B: firstID is covered and folded away while secondID is uncovered in
+	// resident history, and pendingAttentionTurnsLocked fails during failure
+	// unwind.
+	sess2, _ := newCompactableSession(t, func(cfg *SessionConfig) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
+			if failRestoreRead.Load() {
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
+			}
+			return attentionfold.Read(path, sessionID)
+		}
+	})
+	muteNoteElicitation(sess2)
+	if _, err := sess2.appendDelegateNotificationDurably(firstID, firstText); err != nil {
+		t.Fatalf("append first on sess2: %v", err)
+	}
+	seedNumberedSessionHistory(t, sess2, 12)
+	if _, err := sess2.appendDelegateNotificationDurably(secondID, secondText); err != nil {
+		t.Fatalf("append second on sess2: %v", err)
+	}
+	sess2.beginAttentionCoverageRounds()
+	presentAttentionIDsForTest(sess2, firstID)
+	if err := sess2.requestForceCompact(""); err != nil {
+		t.Fatal(err)
+	}
+	sess2.applyPendingForceCompact(context.Background())
+	failRestoreRead.Store(true)
+	_ = sess2.finishRootDelegateAttentionTurn([]string{firstID}, errors.New("turn failed"))
+	sess2.endAttentionCoverageRounds()
+	failRestoreRead.Store(false)
+
+	post2 := currentHistory(t, sess2)
+	firstIdx2, secondIdx2 := indexOfTurnText(post2, firstText), indexOfTurnText(post2, secondText)
+	if firstIdx2 < 0 || secondIdx2 < 0 || firstIdx2 > secondIdx2 {
+		t.Fatalf("Path B fallback history indices = (first=%d, second=%d), want both present with first < second", firstIdx2, secondIdx2)
+	}
+
+	// Path C: firstID is uncovered (kept in history) while secondID is covered
+	// and folded away, and pendingAttentionTurnsLocked fails during unwind.
+	sess3, _ := newCompactableSession(t, func(cfg *SessionConfig) {
+		cfg.testOnly.delegateAttentionReadFold = func(path, sessionID string) (attentionfold.Fold, error) {
+			if failRestoreRead.Load() {
+				return attentionfold.Fold{}, errors.New("transient restore fold read failure")
+			}
+			return attentionfold.Read(path, sessionID)
+		}
+	})
+	muteNoteElicitation(sess3)
+	if _, err := sess3.appendDelegateNotificationDurably(firstID, firstText); err != nil {
+		t.Fatalf("append first on sess3: %v", err)
+	}
+	if _, err := sess3.appendDelegateNotificationDurably(secondID, secondText); err != nil {
+		t.Fatalf("append second on sess3: %v", err)
+	}
+	seedNumberedSessionHistory(t, sess3, 12)
+	sess3.beginAttentionCoverageRounds()
+	presentAttentionIDsForTest(sess3, secondID)
+	if err := sess3.requestForceCompact(""); err != nil {
+		t.Fatal(err)
+	}
+	sess3.applyPendingForceCompact(context.Background())
+	failRestoreRead.Store(true)
+	_ = sess3.finishRootDelegateAttentionTurn([]string{secondID}, errors.New("turn failed"))
+	sess3.endAttentionCoverageRounds()
+	failRestoreRead.Store(false)
+
+	post3 := currentHistory(t, sess3)
+	firstIdx3, secondIdx3 := indexOfTurnText(post3, firstText), indexOfTurnText(post3, secondText)
+	if firstIdx3 < 0 || secondIdx3 < 0 || firstIdx3 > secondIdx3 {
+		t.Fatalf("Path C fallback history indices = (first=%d, second=%d), want both present with first < second", firstIdx3, secondIdx3)
+	}
+}
+
+// A child delegate that resumes on a nested report presents its trigger in the
+// first settled request of the turn. A later tool round of that same turn may
+// compact; the trigger's row is still queued in delegatestore, but the fold must
+// treat it as already presented and summarize it, not restore it as fresh
+// steering. Turn exit then resolves the row in the store exactly once.
+func TestPresentedTriggerStaysCoveredAcrossMidTurnCompaction(t *testing.T) {
+	t.Parallel()
+	const (
+		delegateID  = "dlg_coordinator"
+		attentionID = "delegate:dlg_worker/report/1"
+		text        = `<delegate-notification delegate_id="dlg_worker" kind="report">PRESENTED_THEN_COMPACTED</delegate-notification>`
+	)
+	sess, _ := newCompactableSession(t)
+	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerRunning(t, controller, delegateID, "")
+	controller.mu.Lock()
+	controller.live[delegateID].binding.Attach(sess)
+	controller.mu.Unlock()
+	sess.delegateController = controller
+	sess.owningDelegateID = delegateID
+	if _, err := sess.appendDelegateNotificationDurably(attentionID, text); err != nil {
+		t.Fatalf("append attention: %v", err)
+	}
+
+	sess.resetAttentionCoverage()
+	sess.beginAttentionCoverageRounds()
+	defer sess.endAttentionCoverageRounds()
+	presentAttentionForTest(t, sess, attentionID)
+	if indexOfTurnText(currentHistory(t, sess), text) < 0 {
+		t.Fatal("the presented trigger is absent before compaction")
+	}
+
+	compactAfterAttention(t, sess)
+	if indexOfTurnText(currentHistory(t, sess), text) >= 0 {
+		t.Fatal("mid-turn compaction restored the turn of an already-presented trigger")
+	}
+	if err := sess.finishAttentionTurn(nil, nil); err != nil {
+		t.Fatalf("finishAttentionTurn: %v", err)
+	}
+	if rows := pendingAttentionRowsForTest(t, controller, delegateID); len(rows) != 0 {
+		t.Fatalf("pending rows after turn exit = %#v, want the presented trigger resolved", rows)
+	}
+	controller.mu.Lock()
+	_, resolved := controller.durable[delegateID].ResolvedAttention[attentionID]
+	needs := controller.durable[delegateID].NeedsAttention
+	controller.mu.Unlock()
+	if !resolved || needs {
+		t.Fatalf("trigger resolved=%t needsAttention=%t, want resolved with no outstanding attention", resolved, needs)
+	}
+	if indexOfTurnText(currentHistory(t, sess), text) >= 0 {
+		t.Fatal("the settled trigger turn was restored back into resident history")
+	}
+}
+
+// A coordinator that presented report A in a settled request while report B is
+// still queued uncovered can compact mid-turn. The automatic drive's restore
+// must not bring A back: A is already covered and is resolved at turn exit,
+// while B must be restored for the next request.
+func TestRetainPendingAttentionTurnsSkipsCoveredTrigger(t *testing.T) {
+	t.Parallel()
+	const (
+		delegateID = "dlg_coordinator"
+		aID        = "delegate:dlg_worker/report/1"
+		bID        = "delegate:dlg_worker/report/2"
+		aText      = `<delegate-notification delegate_id="dlg_worker" kind="report">COVERED_REPORT_A</delegate-notification>`
+		bText      = `<delegate-notification delegate_id="dlg_worker" kind="report">UNCOVERED_REPORT_B</delegate-notification>`
+	)
+	sess, _ := newCompactableSession(t)
+	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
+	seedDelegateControllerRunning(t, controller, delegateID, "")
+	controller.mu.Lock()
+	controller.live[delegateID].binding.Attach(sess)
+	controller.mu.Unlock()
+	sess.delegateController = controller
+	sess.owningDelegateID = delegateID
+	if _, err := sess.appendDelegateNotificationDurably(aID, aText); err != nil {
+		t.Fatalf("append report A: %v", err)
+	}
+	seedNumberedSessionHistory(t, sess, 12)
+	if _, err := sess.appendDelegateNotificationDurably(bID, bText); err != nil {
+		t.Fatalf("append report B: %v", err)
+	}
+	sess.beginAttentionCoverageRounds()
+	defer sess.endAttentionCoverageRounds()
+	presentAttentionIDsForTest(sess, aID)
+
+	// Mid-turn compaction folds A in (already presented) and restores B, which
+	// no settled request has presented.
+	if err := sess.requestForceCompact(""); err != nil {
+		t.Fatal(err)
+	}
+	sess.applyPendingForceCompact(context.Background())
+	if indexOfTurnText(currentHistory(t, sess), aText) >= 0 {
+		t.Fatal("test setup: compaction kept the covered report A in resident history")
+	}
+	if indexOfTurnText(currentHistory(t, sess), bText) < 0 {
+		t.Fatal("test setup: compaction did not restore uncovered report B")
+	}
+
+	ids, err := sess.automaticDelegateAttentionIDs()
+	if err != nil {
+		t.Fatalf("automaticDelegateAttentionIDs: %v", err)
+	}
+	if !slices.Equal(ids, []string{aID, bID}) {
+		t.Fatalf("selectable attention ids = %v, want both queued reports", ids)
+	}
+	if indexOfTurnText(currentHistory(t, sess), aText) >= 0 {
+		t.Fatal("the automatic drive restored the already-presented report A as fresh steering")
+	}
+	if indexOfTurnText(currentHistory(t, sess), bText) < 0 {
+		t.Fatal("the automatic drive dropped uncovered report B")
+	}
+
+	// Turn exit consumes the presented row A; B stays durably queued.
+	if err := sess.finishAttentionTurn(nil, nil); err != nil {
+		t.Fatalf("finishAttentionTurn: %v", err)
+	}
+	rows := pendingAttentionRowsForTest(t, controller, delegateID)
+	if len(rows) != 1 || rows[0].AttentionID != bID {
+		t.Fatalf("pending rows after turn exit = %#v, want only report B", rows)
+	}
+	controller.mu.Lock()
+	_, resolvedA := controller.durable[delegateID].ResolvedAttention[aID]
+	controller.mu.Unlock()
+	if !resolvedA {
+		t.Fatal("turn exit did not resolve the presented report A in delegatestore")
+	}
+}
+
+// The release floor: a quiet stands only while the durable release floor is
+// below the row's own settled generation.
+
+// Two stops can quiet two reports before either presents. The delegate then
+// rests at the second generation and an armed successor runs for the second
+// row. A cold restore that asks only the newest generation rebuilds the second
+// quiet and presents the FIRST report on a stale wake that never released it.
+// Each reopened row is ordered against its own settled stop.
+
+// A restored session's held rows come from durable state, and the predicate
+// draws exactly the user stop's boundary: a pending reopen of the generation
+// the delegate rests at is held when that generation settled cancelled and
+// no new event has armed the row's wake; a controller-noted wake is a new
+// event's arm and presents, and reopens keyed to a generation the journal
+// never reached — the busy and failed-launch shapes — stay presentable on
+// the restore.
+
+// A daemon can restart after a fresh wake journaled its release but before
+// either row presented. Bootstrap puts both the released report and the fresh
+// frame in the wake set, so a restore that consults the noted set when choosing
+// which rows to move leaves the report ahead of the frame in the first request —
+// the resident release always puts it at the tail. The noted set decides a
+// hold's rebuild, never a move.
+
+// Once a settled round of the active turn has presented a delegate attention
+// turn, a mid-turn compaction must fold it away rather than re-injecting it
+// after the summary, while still preserving any later attention item that
+// arrived before compaction without being presented yet, and consuming both
+// durably when the turn finishes.
+
+func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
+	t.Parallel()
+	original := agenttest.AskUserArgsValid()
+	executed := agenttest.AskUserArgsValid()
+	questions := executed["questions"].([]any)
+	first := questions[0].(map[string]any)
+	first["question"] = strings.Repeat("executed-719 ", 40)
+	first["header"] = "header-719"
+	first["why"] = "why-719"
+	first["if_unanswered"] = "fallback-719"
+	first["multi_select"] = true
+	first["options"] = []any{map[string]any{"label": "choice-2", "description": "detail-2", "recommended": true}, map[string]any{"label": "choice-1", "description": "detail-1"}}
+	executed["questions"] = append(questions, map[string]any{"question": "question-2", "options": first["options"]})
+	hookJSON, err := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "PreToolUse", "updatedInput": executed}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()), withSteps(func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("canonical-call", original), agenttest.AskUserCall("canonical-call-2", original))
+	}))
+	runner := hooks.NewRunner(nil, "")
+	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "AskUserQuestion", Type: "command", Command: "printf '%s' '" + string(hookJSON) + "'", Timeout: 5})
+	s.hookRunner = runner
+	if _, err := s.ProcessInput(tripwireCtx(t), "input-719", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.PendingAskArguments()) != 2 {
+		t.Fatal("validated ask did not execute")
+	}
+	executedQuestions, err := ParseAskUserCallArguments(s.PendingAskArguments()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if executedQuestions[0].Question != first["question"] {
+		t.Fatal("hook replacement did not reach Exec")
+	}
+	want := []schema.AskUserQuestion{
+		{Header: "header-719", Question: first["question"].(string), MultiSelect: true, Why: "why-719", IfUnanswered: "fallback-719", Options: []schema.AskUserOption{{Label: "choice-2", Description: "detail-2", Recommended: true}, {Label: "choice-1", Description: "detail-1"}}},
+		{Question: "question-2", Options: []schema.AskUserOption{{Label: "choice-2", Description: "detail-2", Recommended: true}, {Label: "choice-1", Description: "detail-1"}}},
+	}
+	_, refs := s.PendingAskSnapshot()
+	if refs.Version != 1 || refs.InstanceID != s.ID() || refs.Revision == 0 || len(refs.Calls) != 2 || refs.Calls[0].CallID != "canonical-call" || refs.Calls[1].CallID != "canonical-call-2" {
+		t.Fatalf("live refs=%+v", refs)
+	}
+	found := 0
+	var origin *schema.ConversationOutputProvenance
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
+		if entry.Turn.Kind == schema.TurnAssistant {
+			origin = entry.Turn.ConversationProvenance
+			if origin == nil || origin.RequestID == "" || origin.FrontierID == "" || origin.RunGeneration == 0 || entry.Turn.TurnID != refs.Calls[0].TurnID {
+				t.Fatalf("ask lacks actual request origin: %+v", entry.Turn)
+			}
+			for _, call := range conversation.AssistantToolCalls(entry.Turn.Message) {
+				originalQuestions, err := ParseAskUserCallArguments(call.Arguments)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if reflect.DeepEqual(originalQuestions, want) {
+					t.Fatal("test failed to distinguish original from executed content")
+				}
+			}
+		}
+		if entry.Turn.Kind != schema.TurnToolResults {
+			continue
+		}
+		for _, part := range entry.Turn.Message.Content {
+			if part.ToolResult == nil || part.ToolResult.Name != "ask_user" {
+				continue
+			}
+			found++
+			if part.ToolResult.IsError {
+				t.Fatal("ask execution failed")
+			}
+			var state struct {
+				Version   int                      `json:"version"`
+				Questions []schema.AskUserQuestion `json:"questions"`
+			}
+			if err := json.Unmarshal(part.ToolResult.ToolState, &state); err != nil {
+				t.Fatalf("successful validated ask has no canonical persisted state: %v", err)
+			}
+			if state.Version != 1 || !reflect.DeepEqual(state.Questions, want) {
+				t.Fatalf("canonical state lost executed public fields: %+v", state)
+			}
+		}
+	}
+	if found != 2 {
+		t.Fatal("successful result not persisted")
+	}
+	meta := s.Meta()
+	dir := s.stateDir
+	s.Close()
+	restored := restoreAskSession(t, meta, dir)
+	if got, _ := restored.PendingAskSnapshot(); got == nil || got.Count != 2*len(want) {
+		t.Fatalf("restore lost executed batch: %+v", got)
+	}
+	restored.mu.Lock()
+	pending := append([]admission.AskQuestion(nil), restored.questions.Questions()...)
+	restored.mu.Unlock()
+	_, restoredState := restored.PendingAskSnapshot()
+	if !reflect.DeepEqual(restoredState.Calls, refs.Calls) {
+		t.Fatalf("restored refs=%+v want %+v", restoredState, refs)
+	}
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, restored.ID()) {
+		if entry.Turn.Kind == schema.TurnAssistant && !reflect.DeepEqual(entry.Turn.ConversationProvenance, origin) {
+			t.Fatal("restore changed origin")
+		}
+	}
+	for i, q := range pending {
+		if q.Question != want[i%len(want)].Question {
+			t.Fatal("restore used original instead of executed question")
+		}
+	}
+}
+
+func TestVoicePendingAsk_FreeTextRetryClearsOnce(t *testing.T) {
+	t.Parallel()
+	s, adapter := newDurableAdmissionAskSessionWithAdapter(t, SessionConfig{})
+	seedDurableAdmissionAsk(t, s)
+	_, before := s.PendingAskSnapshot()
+	if len(before.Calls) != 1 {
+		t.Fatalf("ask not owned: %+v", before)
+	}
+	adapter.appendSteps(func(req llm.Request) llm.Response {
+		if !agenttest.RequestContainsUserMarker(req, "free-text-729 neither option, keep order 2 then 1") {
+			t.Fatal("free text did not reach provider unchanged")
+		}
+		return agenttest.CommunicateResponse(true, "output-729")
+	})
+	params := appwire.TurnStartParams{ClientMutationID: "answer-729", Input: []appwire.InputItem{{Type: "text", Text: "free-text-729 neither option, keep order 2 then 1"}}}
+	if _, err := s.AcceptClientMutationStart(params); err != nil {
+		t.Fatal(err)
+	}
+	claimed, ok, err := s.claimClientMutationStart()
+	if err != nil || !ok {
+		t.Fatalf("claim=%v err=%v", ok, err)
+	}
+	if _, err := s.ProcessInput(withQueuedClientMutation(tripwireCtx(t), claimed), params.Input[0].Text, nil); err != nil {
+		t.Fatal(err)
+	}
+	_, after := s.PendingAskSnapshot()
+	if after == nil || len(after.Calls) != 0 || after.Revision <= before.Revision {
+		t.Fatalf("answer did not clear owned calls: %+v", after)
+	}
+	if _, err := s.AcceptClientMutationStart(params); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.claimClientMutationStart(); err != nil || ok {
+		t.Fatalf("completed retry became runnable again: claimed=%v err=%v", ok, err)
+	}
+	if _, got := s.PendingAskSnapshot(); got.Revision != after.Revision {
+		t.Fatalf("retry cleared twice: before=%+v after=%+v", after, got)
+	}
+	answers := 0
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
+		if entry.Turn.ClientMutationID == params.ClientMutationID && entry.Turn.Kind == schema.TurnUserInput {
+			answers++
+			if entry.Turn.Message.Text() != params.Input[0].Text || !reflect.DeepEqual(entry.Turn.AnswerToTurnIDs, []string{before.Calls[0].TurnID}) {
+				t.Fatalf("answer changed payload or attribution: %+v", entry.Turn)
+			}
+		}
+	}
+	if answers != 1 || len(adapter.Requests()) != 2 {
+		t.Fatalf("answers=%d provider requests=%d", answers, len(adapter.Requests()))
+	}
+	meta, dir := s.Meta(), s.stateDir
+	s.Close()
+	restored := restoreAskSession(t, meta, dir)
+	if _, got := restored.PendingAskSnapshot(); got == nil || len(got.Calls) != 0 || restored.HasPendingAsk() {
+		t.Fatalf("resolved ask resurrected: %+v", got)
+	}
+}
+
+func TestVoicePendingAsk_RejectedCallsHaveNoCanonicalState(t *testing.T) {
+	t.Parallel()
+	for _, denied := range []bool{false, true} {
+		t.Run(map[bool]string{false: "invalid", true: "denied"}[denied], func(t *testing.T) {
+			args := agenttest.AskUserArgsValid()
+			if !denied {
+				args["questions"].([]any)[0].(map[string]any)["options"] = []any{map[string]any{"label": "same", "description": "a"}, map[string]any{"label": "same", "description": "b"}}
+			}
+			s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()), withSteps(func(llm.Request) llm.Response {
+				return agenttest.ToolCallResponse(agenttest.AskUserCall("rejected", args))
+			}, func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "done") }))
+			if denied {
+				runner := hooks.NewRunner(nil, "")
+				runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{Matcher: "AskUserQuestion", Type: "command", Command: `printf '%s' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny"}}'`, Timeout: 5})
+				s.hookRunner = runner
+			}
+			if _, err := s.ProcessInput(tripwireCtx(t), "input-93", nil); err != nil {
+				t.Fatal(err)
+			}
+			result, ok := findToolResultInHistory(s.history, "rejected")
+			if !ok || !result.IsError || len(result.ToolState) != 0 {
+				t.Fatalf("rejected call exposed canonical state: %+v", result)
+			}
+			if _, pending := s.PendingAskSnapshot(); s.HasPendingAsk() || len(pending.Calls) != 0 {
+				t.Fatal("rejected ask acquired pending ownership")
+			}
+		})
+	}
+}
+
+func TestVoicePendingAsk_InternalFoldDuringHumanNote(t *testing.T) {
+	t.Parallel()
+	summarize := func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nPending work retained.\n[END SUMMARY]")}
+	}
+	s := newScriptedSummaryCompactSession(t, "pending-fold-cheap", summarize, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()))
+	response := func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "output-73") }
+	askStep := func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("before-fold", agenttest.AskUserArgsValid()))
+	}
+	s.client.Register(newFakeAdapter("openai", append(append(agenttest.RepeatSteps(response, 4), askStep), response)...))
+	for range 5 {
+		if _, err := s.ProcessInput(tripwireCtx(t), "input-73", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, refs := s.PendingAskSnapshot()
+	if len(refs.Calls) != 1 {
+		t.Fatal("pending ask setup failed")
+	}
+	original, ok := findToolResultInHistory(s.history, "before-fold")
+	if !ok || len(original.ToolState) == 0 {
+		t.Fatal("pending source has no canonical state")
+	}
+	originFor := func(history []schema.Turn) *schema.ConversationOutputProvenance {
+		for _, turn := range history {
+			for _, call := range conversation.AssistantToolCalls(turn.Message) {
+				if call.ID == "before-fold" {
+					return turn.ConversationProvenance
+				}
+			}
+		}
+		return nil
+	}
+	origin := originFor(s.history)
+	if origin == nil {
+		t.Fatal("pending source has no recorded request provenance")
+	}
+	if err := s.Compact(tripwireCtx(t)); err == nil {
+		t.Fatal("explicit compact accepted pending ask")
+	}
+	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) { return "", nil }
+	s.contextMgr.CheckpointThreshold = 2
+	s.contextMgr.SummarizeThreshold = 0.5
+	s.contextMgr.PreserveRecentTurns = 0
+	forcePressureAbove(t, s, 0.92)
+	if _, err := s.SetHumanNote("note-73", "note-content-73"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ran, err := s.ProcessPendingUserInput(tripwireCtx(t), nil); err != nil || !ran {
+		t.Fatalf("note round ran=%v err=%v", ran, err)
+	}
+	folded := false
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
+		folded = folded || entry.Turn.Kind == schema.TurnSummary
+	}
+	if !folded {
+		t.Fatal("scenario never triggered real internal fold")
+	}
+	if _, pending := s.PendingAskSnapshot(); !reflect.DeepEqual(pending.Calls, refs.Calls) {
+		t.Fatalf("live fold lost pending refs: %+v", pending)
+	}
+	if !reflect.DeepEqual(originFor(s.history), origin) {
+		t.Fatal("live fold changed pending source provenance")
+	}
+	meta, dir := s.Meta(), s.stateDir
+	s.Close()
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", response))
+	client.Register(&agenttest.ScriptedAdapter{Provider: "pending-fold-cheap", Responder: summarize})
+	restored, err := RestoreSessionFromMeta(client, withTestSessionNamer(client, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "pending-fold-cheap/model")), execenv.NewLocalExecutionEnvironment(dir), meta, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restored.Close)
+	if _, pending := restored.PendingAskSnapshot(); !reflect.DeepEqual(pending.Calls, refs.Calls) {
+		t.Fatalf("internal fold lost pending source across restore: got=%+v want=%+v", pending, refs)
+	}
+	result, ok := findToolResultInHistory(restored.history, "before-fold")
+	if !ok || string(result.ToolState) != string(original.ToolState) {
+		t.Fatal("fold restore lost canonical public content")
+	}
+	if !reflect.DeepEqual(originFor(restored.history), origin) {
+		t.Fatal("fold restore changed pending source provenance")
+	}
+	if _, err := restored.ProcessInput(tripwireCtx(t), "answer-73 outside the listed options", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, pending := restored.PendingAskSnapshot(); restored.HasPendingAsk() || len(pending.Calls) != 0 {
+		t.Fatal("ordinary answer did not release pending tail")
+	}
+	countSummaries := func() int {
+		count := 0
+		for _, entry := range transcripttest.ReadPersistedEntries(t, dir, restored.ID()) {
+			if entry.Turn.Kind == schema.TurnSummary {
+				count++
+			}
+		}
+		return count
+	}
+	before := countSummaries()
+	restored.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) { return "", nil }
+	restored.contextMgr.PreserveRecentTurns = 0
+	if err := restored.Compact(tripwireCtx(t)); err != nil {
+		t.Fatal(err)
+	}
+	if countSummaries() <= before {
+		t.Fatal("post-answer compaction did not persist a new summary")
+	}
+	meta = restored.Meta()
+	restored.Close()
+	final := restoreAskSession(t, meta, dir)
+	if _, pending := final.PendingAskSnapshot(); final.HasPendingAsk() || len(pending.Calls) != 0 {
+		t.Fatal("post-answer fold resurrected resolved source")
+	}
+}
+
+// Legacy fixture records deliberately omit both canonical state and request
+// provenance. Ordinary text restoration stays available without voice identity.
+func TestVoicePendingAsk_LegacyRestoreStaysTextOnly(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()))
+	call := agenttest.AskUserCall("legacy-call", agenttest.AskUserArgsValid())
+	s.appendTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}})
+	s.appendTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{Name: "ask_user", ToolCallID: call.ID, Content: "legacy-ack"}}}})
+	meta, dir := s.Meta(), s.stateDir
+	s.Close()
+	restored := restoreAskSession(t, meta, dir)
+	if question, _ := restored.PendingAskSnapshot(); !restored.HasPendingAsk() || question == nil {
+		t.Fatal("legacy ordinary question was lost")
+	}
+	if _, got := restored.PendingAskSnapshot(); got == nil || len(got.Calls) != 0 {
+		t.Fatalf("legacy restore synthesized canonical identity: %+v", got)
+	}
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, restored.ID()) {
+		if entry.Turn.ConversationProvenance != nil {
+			t.Fatal("legacy origin synthesized")
+		}
+	}
+	result, ok := findToolResultInHistory(restored.history, call.ID)
+	if !ok || len(result.ToolState) != 0 {
+		t.Fatalf("legacy content synthesized: %+v", result)
 	}
 }
